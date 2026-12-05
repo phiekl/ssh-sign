@@ -155,6 +155,10 @@ The key type and base64-encoded key are separate fields, in `authorized_keys`
 form. The type must match the encoded key. For example, a line with `ssh-rsa`
 before an Ed25519 key is skipped.
 
+Like `ssh-keygen`, `ssh-sign` skips entries with RSA keys smaller than 1024
+bits. For a certificate, this minimum applies to both the subject key and the
+CA key.
+
 To trust a certificate, give its type and encoded data. It must be a user
 certificate valid at verification time, with a valid CA signature. Its own
 principals are not checked.

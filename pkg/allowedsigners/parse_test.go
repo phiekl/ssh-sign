@@ -7,6 +7,7 @@ package allowedsigners
 import (
 	"encoding/base64"
 	"fmt"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -641,5 +642,28 @@ func TestParseRejectsAQuoteEscapedAtTheEndOfAValue(t *testing.T) {
 	}
 	if len(f.Entries) != 0 {
 		t.Error("Parse() accepted a value whose closing quote is escaped")
+	}
+}
+
+// ssh-keygen skips entries with RSA keys under 1024 bits as invalid keys.
+func TestParseSkipsSmallRSAKeys(t *testing.T) {
+	rsaLine := func(bits int) string {
+		n := new(big.Int).Lsh(big.NewInt(1), uint(bits-1))
+		blob := ssh.Marshal(struct {
+			Name string
+			E, N *big.Int
+		}{ssh.KeyAlgoRSA, big.NewInt(65537), n.Add(n, big.NewInt(1))})
+		return ssh.KeyAlgoRSA + " " + base64.StdEncoding.EncodeToString(blob)
+	}
+	f := parseLines(t,
+		"alice@example.com "+rsaLine(1023),
+		"* cert-authority "+rsaLine(1023),
+		"bob@example.com "+rsaLine(1024),
+	)
+	if len(f.Entries) != 1 || f.Entries[0].Principal != "bob@example.com" {
+		t.Errorf("Entries = %v, want only the 1024-bit key", f.Entries)
+	}
+	if len(f.Skipped) != 2 || !strings.Contains(f.Skipped[0].Msg, "RSA key size 1023 is below the minimum of 1024") {
+		t.Errorf("Skipped = %v, want both 1023-bit keys", f.Skipped)
 	}
 }

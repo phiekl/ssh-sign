@@ -6,12 +6,15 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math/big"
 	"os"
@@ -1803,6 +1806,193 @@ func TestMLDSA87P384EncodingMatchesOpenSSH(t *testing.T) {
 			_, err := sshsig.ParsePublicKeyLine(line)
 			if (openssh == 0) != (err == nil) || (name == "as generated" && err != nil) {
 				t.Errorf("ssh-keygen -l exited %d, ParsePublicKeyLine() error = %v", openssh, err)
+			}
+		})
+	}
+}
+
+// rsaSHA512Signer signs with rsa-sha2-512, which an RSA certificate signer
+// does not select by itself.
+type rsaSHA512Signer struct{ ssh.AlgorithmSigner }
+
+func (s rsaSHA512Signer) Sign(random io.Reader, data []byte) (*ssh.Signature, error) {
+	return s.SignWithAlgorithm(random, data, ssh.KeyAlgoRSASHA512)
+}
+
+// TestSmallRSAKeysMatchOpenSSH compares RSA keys under OpenSSH's 1024-bit
+// minimum. GODEBUG lets Go use such keys. ssh-sign must refuse them itself.
+func TestSmallRSAKeysMatchOpenSSH(t *testing.T) {
+	keygen := requireProgram(t, "ssh-keygen")
+	t.Setenv("GODEBUG", "rsa1024min=0")
+
+	dir := t.TempDir()
+	const data = "small RSA key differential test\n"
+	const principal = "alice@example.com"
+	dataPath := filepath.Join(dir, "data")
+	write := func(name, content string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	write("data", data)
+	rsaSigner := func(bits int) ssh.Signer {
+		t.Helper()
+		key, err := rsa.GenerateKey(rand.Reader, bits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer, err := ssh.NewSignerFromKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signer
+	}
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice, err := ssh.NewSignerFromKey(edKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := filepath.Join(dir, "ca")
+	caLine := generateOpenSSHKey(t, keygen, "ed25519", ca)
+	caPEM, err := os.ReadFile(ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edCA, err := ssh.ParsePrivateKey(caPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	small, small1023, rsa1024 := rsaSigner(768), rsaSigner(1023), rsaSigner(1024)
+	line := func(pk ssh.PublicKey) string {
+		return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pk)))
+	}
+	certify := func(key ssh.PublicKey, authority ssh.Signer) *ssh.Certificate {
+		t.Helper()
+		cert := &ssh.Certificate{Key: key, CertType: ssh.UserCert, KeyId: "cert", Serial: 40,
+			ValidPrincipals: []string{principal}, ValidBefore: ssh.CertTimeInfinity}
+		if err := cert.SignCert(rand.Reader, authority); err != nil {
+			t.Fatal(err)
+		}
+		return cert
+	}
+	// sshsig.Sign applies no key policy, unlike sign.
+	sign := func(name string, signer ssh.Signer) string {
+		t.Helper()
+		sig, err := sshsig.Sign(strings.NewReader(data), signer, sshsig.HashSHA512, "file")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return write(name, string(sshsig.Armor(sig)))
+	}
+	smallCA, err := ssh.NewSignerWithAlgorithms(small.(ssh.AlgorithmSigner), []string{ssh.KeyAlgoRSASHA512})
+	if err != nil {
+		t.Fatal(err)
+	}
+	smallCert, err := ssh.NewCertSigner(certify(small.PublicKey(), edCA), small)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromSmallCA := certify(alice.PublicKey(), smallCA)
+	fromSmallCASigner, err := ssh.NewCertSigner(fromSmallCA, alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceSig := sign("alice.sig", alice)
+	aliceLine := principal + " " + line(alice.PublicKey())
+	smallLine := principal + " " + line(small.PublicKey())
+
+	record := func(kind byte, data []byte) []byte {
+		return ssh.Marshal(struct {
+			Type byte
+			Data []byte
+		}{kind, data})
+	}
+	krl := func(name string, kind byte, section []byte) string {
+		header := ssh.Marshal(struct {
+			Format                    uint32
+			Version, Generated, Flags uint64
+			Reserved, Comment         string
+		}{Format: 1})
+		return write(name, "SSHKRL\n\x00"+string(header)+string(record(kind, section)))
+	}
+	smallCASection := ssh.Marshal(struct{ CA, Reserved []byte }{CA: small.PublicKey().Marshal()})
+	smallCASection = append(smallCASection, record(0x23, ssh.Marshal(struct{ ID string }{"other"}))...)
+
+	for _, tt := range []struct {
+		name, allowed, signature, revoked string
+		accept                            bool
+		// stderr is part of ssh-sign's refusal.
+		stderr string
+	}{
+		{name: "1024-bit signer", allowed: principal + " " + line(rsa1024.PublicKey()),
+			signature: sign("rsa1024.sig", rsa1024), accept: true},
+		{name: "1023-bit signer", allowed: principal + " " + line(small1023.PublicKey()),
+			signature: sign("small1023.sig", small1023), stderr: "RSA key size 1023 is below the minimum of 1024"},
+		{name: "768-bit signer", allowed: smallLine,
+			signature: sign("small.sig", small), stderr: "RSA key size 768 is below the minimum of 1024"},
+		{name: "certificate of a 768-bit key", allowed: "* cert-authority " + caLine,
+			signature: sign("small_cert.sig", rsaSHA512Signer{smallCert.(ssh.AlgorithmSigner)}),
+			stderr:    "RSA key size 768 is below the minimum of 1024"},
+		{name: "certificate from a 768-bit CA", allowed: "* cert-authority " + line(small.PublicKey()),
+			signature: sign("small_ca.sig", fromSmallCASigner),
+			stderr:    "certificate CA key: RSA key size 768 is below the minimum of 1024"},
+		// ssh-keygen skips the entry as an invalid key.
+		{name: "768-bit entry before the signer", allowed: smallLine + "\n" + aliceLine,
+			signature: aliceSig, accept: true},
+		{name: "768-bit entry after the signer", allowed: aliceLine + "\n" + smallLine,
+			signature: aliceSig, accept: true},
+		// ssh-keygen skips keys refused for their length in a text list.
+		{name: "text list with a 768-bit key", allowed: aliceLine, signature: aliceSig,
+			revoked: write("revoked_small", line(small.PublicKey())+"\n"), accept: true},
+		{name: "text list with a certificate of a 768-bit key", allowed: aliceLine, signature: aliceSig,
+			revoked: write("revoked_small_cert", line(smallCert.PublicKey())+"\n"), accept: true},
+		{name: "text list with a certificate from a 768-bit CA", allowed: aliceLine, signature: aliceSig,
+			revoked: write("revoked_small_ca", line(fromSmallCA)+"\n"),
+			stderr:  "certificate CA key: RSA key size 768 is below the minimum of 1024"},
+		// OpenSSH keeps explicit KRL keys as opaque blobs.
+		{name: "KRL with a 768-bit key", allowed: aliceLine, signature: aliceSig,
+			revoked: krl("small_key.krl", 2, ssh.Marshal(struct{ Key []byte }{small.PublicKey().Marshal()})),
+			accept:  true},
+		{name: "KRL with a 768-bit CA", allowed: aliceLine, signature: aliceSig,
+			revoked: krl("small_ca.krl", 1, smallCASection),
+			stderr:  "RSA key size 768 is below the minimum of 1024"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			allowed := write("allowed_signers", tt.allowed+"\n")
+			ourArgs := []string{"verify", "-a", allowed, "-f", dataPath, "-s", tt.signature,
+				"-n", "file", "-p", principal}
+			openSSHArgs := []string{"-Y", "verify", "-f", allowed, "-I", principal,
+				"-n", "file", "-s", tt.signature}
+			if tt.revoked != "" {
+				ourArgs = append(ourArgs, "-r", tt.revoked)
+				openSSHArgs = append(openSSHArgs, "-r", tt.revoked)
+			}
+			_, stderr, ourCode := run(t, ourArgs...)
+			openSSHOutput, openSSHCode := runProgramStatus(t, data, keygen, openSSHArgs...)
+			if (openSSHCode == 0) != tt.accept {
+				t.Errorf("OpenSSH accepted = %v, want %v (output: %q)", openSSHCode == 0, tt.accept, openSSHOutput)
+			}
+			if (ourCode == 0) != tt.accept || !strings.Contains(stderr, tt.stderr) {
+				t.Errorf("accepted = %v, want %v (stderr: %q, want %q)", ourCode == 0, tt.accept, stderr, tt.stderr)
+			}
+			if tt.revoked != "" {
+				return
+			}
+			_, stderr, ourCode = run(t, "check", "-K", "-f", dataPath, "-s", tt.signature)
+			openSSHOutput, openSSHCode = runProgramStatus(t, data, keygen,
+				"-Y", "check-novalidate", "-n", "file", "-s", tt.signature)
+			wantCheck := tt.accept || tt.signature == aliceSig
+			if (openSSHCode == 0) != wantCheck {
+				t.Errorf("OpenSSH check accepted = %v, want %v (output: %q)", openSSHCode == 0, wantCheck, openSSHOutput)
+			}
+			if (ourCode == 0) != wantCheck || !strings.Contains(stderr, tt.stderr) {
+				t.Errorf("check accepted = %v, want %v (stderr: %q, want %q)", ourCode == 0, wantCheck, stderr, tt.stderr)
 			}
 		})
 	}

@@ -35,6 +35,11 @@ certificates. The KRL cases cover keys, fingerprints, certificate serials,
 serial ranges and key IDs. `TestRevokedKeyTypesMatchOpenSSH` revokes signers
 and CAs of each supported key type through both kinds of list.
 
+`TestSmallRSAKeysMatchOpenSSH` compares RSA keys under OpenSSH's 1024-bit
+minimum as signers, certificate subjects and CAs, allowed signers entries and
+revoked keys. It lifts Go's own minimum with `GODEBUG=rsa1024min=0`, which
+`ssh-sign` must not depend on.
+
 Armored signatures differ in both directions. Both accept trailing ASCII
 whitespace, such as an extra newline from pasting. `ssh-keygen` ignores any
 other text after the END line, while `ssh-sign` rejects it. When a signature

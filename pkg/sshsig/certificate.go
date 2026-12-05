@@ -223,6 +223,9 @@ func certificateSignatureValid(pk ssh.PublicKey, cert *ssh.Certificate) error {
 		cert.Signature.Format == ssh.InsecureKeyAlgoDSA {
 		return fmt.Errorf("unsupported certificate signature algorithm %q", ssh.InsecureKeyAlgoDSA)
 	}
+	if err := checkCertificateKeySizes(cert); err != nil {
+		return err
+	}
 	blob := encodable(pk).Marshal()
 	// The signature is the last field. Its encoding is canonical, since the
 	// parser rejects trailing data within it.

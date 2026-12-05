@@ -5,14 +5,17 @@
 package sshsig
 
 import (
+	"bytes"
 	"crypto/dsa"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
 	"encoding/pem"
+	"math/big"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -439,5 +442,119 @@ func TestSignatureCreateRejectsAMalformedRSACertificate(t *testing.T) {
 	sig, err := SignatureCreate(certSigner, "file", strings.NewReader("data"))
 	if sig != nil || err == nil || !strings.Contains(err.Error(), "NUL byte") {
 		t.Errorf("SignatureCreate() = %v, %v, want a NUL byte error", sig, err)
+	}
+}
+
+// rsaPublicKeyOfSize returns an RSA public key whose modulus has bits bits.
+func rsaPublicKeyOfSize(t *testing.T, bits int) ssh.PublicKey {
+	t.Helper()
+	n := new(big.Int).Lsh(big.NewInt(1), uint(bits-1))
+	pk, err := ssh.ParsePublicKey(ssh.Marshal(struct {
+		Name string
+		E, N *big.Int
+	}{ssh.KeyAlgoRSA, big.NewInt(65537), n.Add(n, big.NewInt(1))}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pk
+}
+
+func TestCheckKeySize(t *testing.T) {
+	if err := CheckKeySize(rsaPublicKeyOfSize(t, 1024)); err != nil {
+		t.Errorf("CheckKeySize(1024 bits) = %v, want nil", err)
+	}
+	err := CheckKeySize(rsaPublicKeyOfSize(t, 1023))
+	if err == nil || err.Error() != "RSA key size 1023 is below the minimum of 1024" {
+		t.Errorf("CheckKeySize(1023 bits) = %v, want the minimum size error", err)
+	}
+}
+
+// Go refuses RSA keys under 1024 bits unless GODEBUG says otherwise, which
+// must not make ssh-sign accept them.
+func TestSignatureRejectsSmallRSAKeys(t *testing.T) {
+	t.Setenv("GODEBUG", "rsa1024min=0")
+	key, err := rsa.GenerateKey(rand.Reader, 768)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "RSA key size 768 is below the minimum of 1024"
+	if _, err := SignatureCreate(signer, "file", strings.NewReader("data\n")); err == nil ||
+		!strings.Contains(err.Error(), want) {
+		t.Errorf("SignatureCreate() error = %v, want %q", err, want)
+	}
+	// Bypass SignatureCreate, which rejects the key.
+	sig, err := Sign(strings.NewReader("data\n"), signer, HashSHA512, "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Verify(strings.NewReader("data\n"), sig); err == nil || err.Error() != want {
+		t.Errorf("Verify() error = %v, want %q", err, want)
+	}
+	if _, err := SignatureRead(bytes.NewReader(Armor(sig))); err == nil || err.Error() != want {
+		t.Errorf("SignatureRead() error = %v, want %q", err, want)
+	}
+
+	_, caKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edSigner, err := ssh.NewSignerFromKey(caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := &ssh.Certificate{Key: edSigner.PublicKey(), CertType: ssh.UserCert}
+	if err := cert.SignCert(rand.Reader, signer); err != nil {
+		t.Fatal(err)
+	}
+	certSigner, err := ssh.NewCertSigner(cert, edSigner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err = Sign(strings.NewReader("data\n"), certSigner, HashSHA512, "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SignatureRead(bytes.NewReader(Armor(sig))); err == nil ||
+		err.Error() != "certificate CA key: "+want {
+		t.Errorf("SignatureRead(certificate from small CA) error = %v, want %q", err, "certificate CA key: "+want)
+	}
+	if err := CertificateSignatureValid(sig.PublicKey); err == nil || err.Error() != "certificate CA key: "+want {
+		t.Errorf("CertificateSignatureValid() = %v, want %q", err, "certificate CA key: "+want)
+	}
+}
+
+// ssh-keygen cannot parse a certificate whose RSA subject is too small, even
+// if the CA's signature over it is valid.
+func TestCertificateRejectsSmallRSASubject(t *testing.T) {
+	_, caKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caSigner, err := ssh.NewSignerFromKey(caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := &ssh.Certificate{
+		Key:             rsaPublicKeyOfSize(t, 768),
+		CertType:        ssh.UserCert,
+		ValidPrincipals: []string{"alice"},
+		ValidBefore:     ssh.CertTimeInfinity,
+	}
+	if err := cert.SignCert(rand.Reader, caSigner); err != nil {
+		t.Fatal(err)
+	}
+	const want = "RSA key size 768 is below the minimum of 1024"
+	if _, err := ParsePublicKeyBlob(cert.Marshal()); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("ParsePublicKeyBlob() error = %v, want %q", err, want)
+	}
+	if err := CertificateSignatureValid(cert); err == nil || err.Error() != want {
+		t.Errorf("CertificateSignatureValid() = %v, want %q", err, want)
+	}
+	if err := CertificateValidAt(cert, time.Now()); err == nil || err.Error() != want {
+		t.Errorf("CertificateValidAt() = %v, want %q", err, want)
 	}
 }

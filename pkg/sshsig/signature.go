@@ -112,7 +112,7 @@ func validateSignatureAlgorithm(sig *Signature) error {
 			QuoteToken(sig.Signature.Format), ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512,
 		)
 	}
-	return nil
+	return CheckKeySize(sig.PublicKey)
 }
 
 // rsaSHA512Signer preserves a certificate public key while ensuring that the

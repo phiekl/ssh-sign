@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"math/big"
 	"strings"
 	"testing"
 
@@ -193,5 +194,31 @@ func TestRevokedFailsOnAnUnparseableCertificate(t *testing.T) {
 	key, _, err := l.Revoked(certificateTypedKey{blob[:len(blob)-1]})
 	if key != nil || err == nil || !strings.Contains(err.Error(), "certificate is unparseable") {
 		t.Errorf("Revoked() = %+v, %v, want a certificate parse error", key, err)
+	}
+}
+
+// ssh-keygen skips a line refused for its key length, such as a certificate
+// of a small RSA key, but fails the list on a certificate from one.
+func TestParseSkipsSmallRSACertificateSubjects(t *testing.T) {
+	n := new(big.Int).Lsh(big.NewInt(1), 767)
+	small, err := ssh.ParsePublicKey(ssh.Marshal(struct {
+		Name string
+		E, N *big.Int
+	}{ssh.KeyAlgoRSA, big.NewInt(65537), n.Add(n, big.NewInt(1))}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, other := newSigner(t), newSigner(t)
+	l := parse(t, keyLine(issue(t, ca, small))+"\n"+keyLine(other.PublicKey())+"\n")
+	if len(l.Keys) != 1 || l.Keys[0].Line != 2 {
+		t.Errorf("Keys = %+v, want only line 2", l.Keys)
+	}
+
+	fromSmallCA := issue(t, ca, other.PublicKey())
+	fromSmallCA.SignatureKey = small
+	const want = "certificate CA key: RSA key size 768 is below the minimum of 1024"
+	if _, err := ParseSource(strings.NewReader(keyLine(fromSmallCA)+"\n"), "revoked"); err == nil ||
+		!strings.Contains(err.Error(), want) {
+		t.Errorf("ParseSource(certificate from a small CA) error = %v, want %q", err, want)
 	}
 }

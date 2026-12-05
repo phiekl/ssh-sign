@@ -151,6 +151,9 @@ func parseKRLCA(blob []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid KRL public key: %w", err)
 	}
+	if err := sshsig.CheckKeySize(key); err != nil {
+		return nil, fmt.Errorf("invalid KRL public key: %w", err)
+	}
 	return key.Marshal(), nil
 }
 

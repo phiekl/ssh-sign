@@ -100,6 +100,10 @@ func parseText(r io.Reader, source string) (*List, error) {
 			continue
 		}
 		pk, err := parseLine(line)
+		// ssh-keygen skips keys it refuses for their length.
+		if errors.As(err, new(*sshsig.KeySizeError)) {
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", helper.Location(source, n), err)
 		}

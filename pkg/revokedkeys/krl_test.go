@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"math"
+	"math/big"
 	"runtime"
 	"strings"
 	"testing"
@@ -225,5 +226,24 @@ func TestRevokedFailsOnAConcreteCertificateWithANULKeyID(t *testing.T) {
 	key, _, err := parse(t, string(data)).Revoked(cert)
 	if key != nil || err == nil || !strings.Contains(err.Error(), "NUL byte") {
 		t.Errorf("Revoked() = %+v, %v, want a NUL byte error", key, err)
+	}
+}
+
+// OpenSSH refuses a KRL whose CA key is an RSA key under 1024 bits, but keeps
+// explicit keys as opaque blobs.
+func TestKRLRejectsSmallRSACAKeys(t *testing.T) {
+	n := new(big.Int).Lsh(big.NewInt(1), 1022)
+	small := ssh.Marshal(struct {
+		Name string
+		E, N *big.Int
+	}{ssh.KeyAlgoRSA, big.NewInt(65537), n.Add(n, big.NewInt(1))})
+	data := krlDocument(krlRecord(krlCertificates, ssh.Marshal(struct{ CA, Reserved []byte }{CA: small})))
+	_, err := Parse(bytes.NewReader(data))
+	if err == nil || !strings.Contains(err.Error(), "invalid KRL public key: RSA key size 1023 is below the minimum of 1024") {
+		t.Errorf("Parse(small CA) error = %v, want the minimum size error", err)
+	}
+	section := ssh.Marshal(struct{ Key []byte }{small})
+	if _, err := Parse(bytes.NewReader(krlDocument(krlRecord(krlExplicitKeys, section)))); err != nil {
+		t.Errorf("Parse(small explicit key) error = %v, want nil", err)
 	}
 }

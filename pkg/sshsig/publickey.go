@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"math/big"
 	"strings"
 
 	"golang.org/x/crypto/ssh"
@@ -35,6 +36,62 @@ func publicKeyEncoding(pk ssh.PublicKey) []byte {
 		return key.blob
 	}
 	return pk.Marshal()
+}
+
+// minRSAKeySize is OpenSSH's SSH_RSA_MINIMUM_MODULUS_SIZE.
+const minRSAKeySize = 1024
+
+// KeySizeError reports an RSA key below OpenSSH's minimum size, which OpenSSH
+// reads as SSH_ERR_KEY_LENGTH.
+type KeySizeError struct {
+	Size int
+}
+
+func (e *KeySizeError) Error() string {
+	return fmt.Sprintf("RSA key size %d is below the minimum of %d", e.Size, minRSAKeySize)
+}
+
+// CheckKeySize refuses an RSA key below OpenSSH's minimum size, or a
+// certificate of or from one. OpenSSH cannot parse such keys, and Go's own
+// limit can be lifted with GODEBUG. Only a key or certificate subject that is
+// too small gives a *KeySizeError.
+func CheckKeySize(pk ssh.PublicKey) error {
+	cert, err := unwrapCertificate(pk)
+	if err != nil {
+		return err
+	}
+	if cert == nil {
+		return checkRSAKeySize(pk)
+	}
+	return checkCertificateKeySizes(cert)
+}
+
+func checkCertificateKeySizes(cert *ssh.Certificate) error {
+	if err := checkRSAKeySize(cert.Key); err != nil {
+		return err
+	}
+	if err := checkRSAKeySize(cert.SignatureKey); err != nil {
+		// OpenSSH reports a bad CA key as SSH_ERR_KEY_CERT_INVALID_SIGN_KEY.
+		return fmt.Errorf("certificate CA key: %v", err)
+	}
+	return nil
+}
+
+func checkRSAKeySize(pk ssh.PublicKey) error {
+	if pk == nil || pk.Type() != ssh.KeyAlgoRSA {
+		return nil
+	}
+	var wire struct {
+		Name string
+		E, N *big.Int
+	}
+	if err := ssh.Unmarshal(pk.Marshal(), &wire); err != nil {
+		return fmt.Errorf("invalid RSA key: %w", err)
+	}
+	if size := wire.N.BitLen(); size < minRSAKeySize {
+		return &KeySizeError{Size: size}
+	}
+	return nil
 }
 
 // PlainPublicKeyBlob returns the wire form of pk or of its certificate subject.

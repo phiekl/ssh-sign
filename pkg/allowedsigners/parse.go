@@ -197,6 +197,9 @@ func parseLine(n int, line string) (*Entry, *ParseError) {
 	if err != nil {
 		return nil, &ParseError{Line: n, Msg: fmt.Sprintf("invalid ssh public key: %v", err)}
 	}
+	if err := sshsig.CheckKeySize(pk); err != nil {
+		return nil, &ParseError{Line: n, Msg: fmt.Sprintf("invalid ssh public key: %v", err)}
+	}
 	// Ensure that the defined keytype in the line matches.
 	if pk.Type() != e.KeyType {
 		return nil, &ParseError{
