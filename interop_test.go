@@ -6,11 +6,14 @@ package main
 
 import (
 	"bytes"
+	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -127,15 +130,33 @@ func verifyWithOpenSSH(
 	)
 }
 
+// openSSHRefusesCA reports whether ssh-keygen -Y verify refuses a certificate
+// signature for its CA signature algorithm. OpenSSH does not allow
+// ssh-mldsa87-p384 CAs yet (as of openssh-portable ad8bbb130), while ssh-sign
+// does. Other failures are fatal.
+func openSSHRefusesCA(t *testing.T, keygen, caType, allowed, signature, principal, data string) bool {
+	t.Helper()
+	out, code := runProgramStatus(t, data, keygen, "-Y", "verify",
+		"-f", allowed, "-I", principal, "-n", "file", "-s", signature)
+	if code == 0 {
+		return false
+	}
+	if caType != "mldsa87-p384" ||
+		!strings.Contains(out, "certificate signed with disallowed algorithm "+sshsig.KeyAlgoMLDSA87P384) {
+		t.Fatalf("ssh-keygen -Y verify exited %d: %s", code, out)
+	}
+	return true
+}
+
 func TestBidirectionalOpenSSHInterop(t *testing.T) {
 	keygen := requireProgram(t, "ssh-keygen")
 	sshAdd := requireProgram(t, "ssh-add")
 	startRealSSHAgent(t)
 
-	// OpenSSH 10.6 added mldsa44-ed25519.
-	for _, keyType := range []string{"ed25519", "rsa", "ecdsa", "mldsa44-ed25519"} {
+	// OpenSSH 10.6 added mldsa44-ed25519, and later versions mldsa87-p384.
+	for _, keyType := range []string{"ed25519", "rsa", "ecdsa", "mldsa44-ed25519", "mldsa87-p384"} {
 		t.Run(keyType, func(t *testing.T) {
-			if keyType == "mldsa44-ed25519" {
+			if strings.HasPrefix(keyType, "mldsa") {
 				requireKeyType(t, keygen, keyType)
 			}
 			dir := t.TempDir()
@@ -703,7 +724,7 @@ func TestSignByFingerprintMatchesSSHAdd(t *testing.T) {
 		return fingerprint
 	}
 
-	for _, keyType := range []string{"ed25519", "ecdsa", "rsa", "mldsa44-ed25519"} {
+	for _, keyType := range []string{"ed25519", "ecdsa", "rsa", "mldsa44-ed25519", "mldsa87-p384"} {
 		t.Run(keyType, func(t *testing.T) {
 			requireKeyType(t, keygen, keyType)
 			dir := t.TempDir()
@@ -818,11 +839,10 @@ func TestSHA1RSACertificateMatchesOpenSSH(t *testing.T) {
 
 func TestMLDSACertificateMatchesOpenSSH(t *testing.T) {
 	keygen := requireProgram(t, "ssh-keygen")
-	requireKeyType(t, keygen, "mldsa44-ed25519")
 	sshAdd := requireProgram(t, "ssh-add")
 	startRealSSHAgent(t)
 
-	const mldsa = "mldsa44-ed25519"
+	const mldsa, mldsa87 = "mldsa44-ed25519", "mldsa87-p384"
 	for _, tt := range []struct{ subject, ca string }{
 		{mldsa, "ed25519"},
 		{mldsa, "rsa"},
@@ -831,8 +851,19 @@ func TestMLDSACertificateMatchesOpenSSH(t *testing.T) {
 		{"ed25519", mldsa},
 		{"rsa", mldsa},
 		{"ecdsa", mldsa},
+		{mldsa87, "ed25519"},
+		{mldsa87, "rsa"},
+		{mldsa87, "ecdsa"},
+		{mldsa87, mldsa87},
+		{"ed25519", mldsa87},
+		{"rsa", mldsa87},
+		{"ecdsa", mldsa87},
+		{mldsa87, mldsa},
+		{mldsa, mldsa87},
 	} {
 		t.Run(tt.subject+"/ca="+tt.ca, func(t *testing.T) {
+			requireKeyType(t, keygen, tt.subject)
+			requireKeyType(t, keygen, tt.ca)
 			testMLDSACertificateInterop(t, keygen, sshAdd, tt.subject, tt.ca)
 		})
 	}
@@ -866,7 +897,9 @@ func testMLDSACertificateInterop(t *testing.T, keygen, sshAdd, subjectType, caTy
 	}
 	for _, entry := range []string{"cert-authority " + caLine, certLine} {
 		writeAllowedSigner(t, allowed, principal, entry)
-		verifyWithOpenSSH(t, keygen, allowed, ourSignature, "file", principal, data)
+		if openSSHRefusesCA(t, keygen, caType, allowed, ourSignature, principal, data) {
+			t.Logf("ssh-keygen refuses the %s CA", caType)
+		}
 		stdout, stderr, code := run(t, "verify", "-a", allowed, "-f", dataPath,
 			"-s", signature, "-n", "file", "-p", principal)
 		if code != 0 || !strings.Contains(stdout, "verification   = valid") {
@@ -1318,7 +1351,7 @@ func TestRevokedKeyTypesMatchOpenSSH(t *testing.T) {
 	sshAdd := requireProgram(t, "ssh-add")
 	startRealSSHAgent(t)
 
-	const mldsa = "mldsa44-ed25519"
+	const mldsa, mldsa87 = "mldsa44-ed25519", "mldsa87-p384"
 	for _, tt := range []struct{ subject, ca string }{
 		{"ecdsa", "ecdsa"},
 		{"rsa", "rsa"},
@@ -1326,6 +1359,9 @@ func TestRevokedKeyTypesMatchOpenSSH(t *testing.T) {
 		{mldsa, mldsa},
 		{mldsa, "ed25519"},
 		{"ed25519", mldsa},
+		{mldsa87, mldsa87},
+		{mldsa87, "ed25519"},
+		{"ed25519", mldsa87},
 	} {
 		t.Run(tt.subject+"/ca="+tt.ca, func(t *testing.T) {
 			requireKeyType(t, keygen, tt.subject)
@@ -1354,6 +1390,7 @@ func testRevokedKeyType(t *testing.T, keygen, sshAdd, subjectType, caType string
 	runProgram(t, "", keygen, "-Y", "sign", "-f", key, "-n", "file", dataPath)
 	plainSig := dataPath + ".sig"
 	writeAllowedSigner(t, allowed, principal, keyLine+"\n* cert-authority "+caLine)
+	caRefused := openSSHRefusesCA(t, keygen, caType, allowed, certSig, principal, data)
 
 	check := func(t *testing.T, path, signature string, wantRevoked bool) {
 		t.Helper()
@@ -1361,7 +1398,9 @@ func testRevokedKeyType(t *testing.T, keygen, sshAdd, subjectType, caType string
 			"-s", signature, "-n", "file", "-p", principal)
 		openSSHOutput, openSSHCode := runProgramStatus(t, data, keygen, "-Y", "verify",
 			"-f", allowed, "-r", path, "-I", principal, "-n", "file", "-s", signature)
-		if (openSSHCode == 0) != !wantRevoked {
+		// ssh-keygen refuses such a CA whatever the revocations.
+		openSSHRefused := caRefused && signature == certSig
+		if !openSSHRefused && (openSSHCode == 0) != !wantRevoked {
 			t.Errorf("%s: OpenSSH accepted = %v, want %v (OpenSSH output: %q)",
 				filepath.Base(signature), openSSHCode == 0, !wantRevoked, openSSHOutput)
 		}
@@ -1617,6 +1656,153 @@ func TestCertificateEncodingMatchesOpenSSH(t *testing.T) {
 			}
 			if (ourCode == 0) != tt.wantAccepted {
 				t.Errorf("accepted = %v, want %v (stderr: %q)", ourCode == 0, tt.wantAccepted, ourErr)
+			}
+		})
+	}
+}
+
+// TestMLDSA87P384EncodingMatchesOpenSSH compares how both tools read the
+// P-384 half of ssh-mldsa87-p384 keys and signatures.
+func TestMLDSA87P384EncodingMatchesOpenSSH(t *testing.T) {
+	keygen := requireProgram(t, "ssh-keygen")
+	requireKeyType(t, keygen, "mldsa87-p384")
+
+	dir := t.TempDir()
+	key := filepath.Join(dir, "key")
+	dataPath := filepath.Join(dir, "data")
+	const data = "ML-DSA-87 encoding differential test\n"
+	if err := os.WriteFile(dataPath, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keyLine := generateOpenSSHKey(t, keygen, "mldsa87-p384", key)
+
+	// Find a signature where r or s needs a zero byte to stay positive.
+	var sig *sshsig.Signature
+	var mldsaSig []byte
+	var ec struct{ R, S *big.Int }
+	var highBit *big.Int
+	for range 20 {
+		runProgram(t, "", keygen, "-Y", "sign", "-f", key, "-n", "file", dataPath)
+		armored, err := os.ReadFile(dataPath + ".sig")
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Remove(dataPath + ".sig")
+		if sig, err = sshsig.SignatureRead(bytes.NewReader(armored)); err != nil {
+			t.Fatal(err)
+		}
+		mldsaSig = sig.Signature.Blob[:mldsa.MLDSA87SignatureSize]
+		if err := ssh.Unmarshal(sig.Signature.Blob[len(mldsaSig):], &ec); err != nil {
+			t.Fatal(err)
+		}
+		if ec.R.BitLen()%8 == 0 || ec.S.BitLen()%8 == 0 {
+			highBit = ec.R
+			if ec.R.BitLen()%8 != 0 {
+				highBit = ec.S
+			}
+			break
+		}
+	}
+	if highBit == nil {
+		t.Fatal("no signature with a high bit set in r or s")
+	}
+	n := elliptic.P384().Params().N
+	str := func(b []byte) []byte { return ssh.Marshal(struct{ B []byte }{b}) }
+	mpint := func(i *big.Int) []byte { return ssh.Marshal(struct{ I *big.Int }{i}) }
+	padTo := func(i *big.Int, size int) []byte { return str(i.FillBytes(make([]byte, size))) }
+	// replace re-encodes r or s, whichever is old.
+	replace := func(old *big.Int, encoded []byte) []byte {
+		r, s := mpint(ec.R), mpint(ec.S)
+		if old == ec.R {
+			r = encoded
+		} else {
+			s = encoded
+		}
+		return slices.Concat(mldsaSig, r, s)
+	}
+	signatures := map[string][]byte{
+		"as signed":       sig.Signature.Blob,
+		"padded r":        replace(ec.R, str(append([]byte{0, 0}, ec.R.Bytes()...))),
+		"padded s":        replace(ec.S, str(append([]byte{0, 0}, ec.S.Bytes()...))),
+		"r of 2049 bytes": replace(ec.R, padTo(ec.R, 2049)),
+		"r of 2050 bytes": replace(ec.R, padTo(ec.R, 2050)),
+		"n - s":           replace(ec.S, mpint(new(big.Int).Sub(n, ec.S))),
+		"unpadded":        replace(highBit, str(highBit.Bytes())),
+		"r + n":           replace(ec.R, mpint(new(big.Int).Add(ec.R, n))),
+		"zero r":          replace(ec.R, str(nil)),
+		"trailing byte":   slices.Concat(sig.Signature.Blob, []byte{0}),
+		"missing s":       slices.Concat(mldsaSig, mpint(ec.R)),
+		"short ml-dsa":    sig.Signature.Blob[1:],
+		"only ml-dsa sig": mldsaSig,
+	}
+	for name, blob := range signatures {
+		t.Run("signature/"+name, func(t *testing.T) {
+			sig.Signature.Blob = blob
+			path := filepath.Join(dir, strings.ReplaceAll(name, " ", "-")+".sig")
+			if err := os.WriteFile(path, sshsig.Armor(sig), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, openssh := runProgramStatus(t, data, keygen,
+				"-Y", "check-novalidate", "-n", "file", "-s", path)
+			_, _, ours := run(t, "check", "-f", dataPath, "-s", path, "-K")
+			if (openssh == 0) != (ours == 0) || (name == "as signed" && ours != 0) {
+				t.Errorf("ssh-keygen exited %d, ssh-sign %d", openssh, ours)
+			}
+		})
+	}
+
+	blob, err := base64.StdEncoding.DecodeString(strings.Fields(keyLine)[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Name string
+		Key  []byte
+	}
+	if err := ssh.Unmarshal(blob, &wire); err != nil {
+		t.Fatal(err)
+	}
+	mldsaKey := wire.Key[:mldsa.MLDSA87PublicKeySize]
+	var point struct{ P []byte }
+	if err := ssh.Unmarshal(wire.Key[len(mldsaKey):], &point); err != nil {
+		t.Fatal(err)
+	}
+	p := point.P
+	odd := p[len(p)-1] & 1
+	offCurve := slices.Clone(p)
+	offCurve[len(offCurve)-1] ^= 1
+	keyWith := func(inner ...[]byte) []byte {
+		return ssh.Marshal(struct {
+			Name string
+			Key  []byte
+		}{wire.Name, slices.Concat(append([][]byte{mldsaKey}, inner...)...)})
+	}
+	keys := map[string][]byte{
+		"as generated":   blob,
+		"compressed":     keyWith(str(append([]byte{2 + odd}, p[1:49]...))),
+		"hybrid":         keyWith(str(append([]byte{6 + odd}, p[1:]...))),
+		"off curve":      keyWith(str(offCurve)),
+		"infinity":       keyWith(str([]byte{0})),
+		"empty point":    keyWith(str(nil)),
+		"padded point":   keyWith(str(append([]byte{0}, p...))),
+		"short point":    keyWith(str(p[:len(p)-1])),
+		"trailing":       keyWith(str(p), []byte{0}),
+		"missing point":  keyWith(),
+		"trailing outer": slices.Concat(blob, []byte{0, 0, 0, 0}),
+	}
+	mldsaKey = mldsaKey[1:]
+	keys["short ml-dsa"] = keyWith(str(p))
+	for name, blob := range keys {
+		t.Run("key/"+name, func(t *testing.T) {
+			line := wire.Name + " " + base64.StdEncoding.EncodeToString(blob)
+			path := filepath.Join(dir, strings.ReplaceAll(name, " ", "-")+".pub")
+			if err := os.WriteFile(path, []byte(line+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, openssh := runProgramStatus(t, "", keygen, "-l", "-f", path)
+			_, err := sshsig.ParsePublicKeyLine(line)
+			if (openssh == 0) != (err == nil) || (name == "as generated" && err != nil) {
+				t.Errorf("ssh-keygen -l exited %d, ParsePublicKeyLine() error = %v", openssh, err)
 			}
 		})
 	}

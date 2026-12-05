@@ -21,7 +21,8 @@ import (
 const certificateSuffix = "-cert-v01@openssh.com"
 
 func isCertificateType(keyType string) bool {
-	return keyType == mldsa44Ed25519CertAlgo || strings.HasSuffix(keyType, certificateSuffix)
+	_, hybrid := hybridCertKeyType(keyType)
+	return hybrid || strings.HasSuffix(keyType, certificateSuffix)
 }
 
 // CertificateValidAt requires a user certificate with a valid CA signature,
@@ -96,8 +97,8 @@ func (k *Certificate) signatureValid() error {
 }
 
 func (k *Certificate) Type() string {
-	if k.cert.Key.Type() == KeyAlgoMLDSA44Ed25519 {
-		return mldsa44Ed25519CertAlgo
+	if keyType := k.cert.Key.Type(); isHybridKeyType(keyType) {
+		return keyType + hybridCertSuffix
 	}
 	return k.cert.Type()
 }
@@ -114,7 +115,7 @@ type encodedMLDSACertificate struct {
 	blob []byte
 }
 
-func (*encodedMLDSACertificate) Type() string { return mldsa44Ed25519CertAlgo }
+func (k *encodedMLDSACertificate) Type() string { return k.Key.Type() + hybridCertSuffix }
 
 func (k *encodedMLDSACertificate) Marshal() []byte { return bytes.Clone(k.blob) }
 
@@ -124,7 +125,7 @@ func encodable(pk ssh.PublicKey) ssh.PublicKey {
 	if !ok || cert == nil {
 		return pk
 	}
-	if cert.Key == nil || cert.Key.Type() != KeyAlgoMLDSA44Ed25519 {
+	if cert.Key == nil || !isHybridKeyType(cert.Key.Type()) {
 		return pk
 	}
 	blob, err := marshalMLDSACertificate(cert)
@@ -139,7 +140,7 @@ func marshalCertificate(cert *ssh.Certificate) ([]byte, error) {
 	switch {
 	case cert.Key == nil:
 		return nil, fmt.Errorf("certificate has no key")
-	case cert.Key.Type() == KeyAlgoMLDSA44Ed25519:
+	case isHybridKeyType(cert.Key.Type()):
 		return marshalMLDSACertificate(cert)
 	}
 	return cert.Marshal(), nil

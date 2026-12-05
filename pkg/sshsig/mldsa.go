@@ -11,6 +11,7 @@ import (
 	"crypto/sha512"
 	"errors"
 	"fmt"
+	"strings"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -24,17 +25,45 @@ import (
 //   - https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.204.pdf (ML-DSA)
 const KeyAlgoMLDSA44Ed25519 = "ssh-mldsa44-ed25519"
 
-// OpenSSH names this certificate without the usual -cert-v01@openssh.com.
-const mldsa44Ed25519CertAlgo = KeyAlgoMLDSA44Ed25519 + "-cert"
-
 const (
 	mldsa44PublicKeySize = mldsa.MLDSA44PublicKeySize
 	mldsa44SignatureSize = mldsa.MLDSA44SignatureSize
 
 	// The composite prefix and label of draft-ietf-lamps-pq-composite-sigs-18.
-	compositePrefix = "CompositeAlgorithmSignatures2025"
-	compositeLabel  = "COMPSIG-MLDSA44-Ed25519-SHA512"
+	compositePrefix     = "CompositeAlgorithmSignatures2025"
+	mldsa44Ed25519Label = "COMPSIG-MLDSA44-Ed25519-SHA512"
 )
+
+// hybridKeyParsers parses the hybrid key types x/crypto does not know.
+var hybridKeyParsers = map[string]func([]byte) (ssh.PublicKey, error){
+	KeyAlgoMLDSA44Ed25519: parseMLDSA44Ed25519Key,
+	KeyAlgoMLDSA87P384:    parseMLDSA87P384Key,
+}
+
+// OpenSSH names hybrid certificates without the usual -cert-v01@openssh.com.
+const hybridCertSuffix = "-cert"
+
+func isHybridKeyType(keyType string) bool {
+	_, ok := hybridKeyParsers[keyType]
+	return ok
+}
+
+// hybridCertKeyType returns the key type of a hybrid certificate type.
+func hybridCertKeyType(certType string) (string, bool) {
+	keyType, ok := strings.CutSuffix(certType, hybridCertSuffix)
+	return keyType, ok && isHybridKeyType(keyType)
+}
+
+// compositeMessage is the message representative M' that both halves of a
+// composite signature sign. OpenSSH passes no context.
+func compositeMessage(label string, data []byte) []byte {
+	digest := sha512.Sum512(data)
+	message := make([]byte, 0, len(compositePrefix)+len(label)+1+len(digest))
+	message = append(message, compositePrefix...)
+	message = append(message, label...)
+	message = append(message, 0)
+	return append(message, digest[:]...)
+}
 
 // mldsa44Ed25519Key holds the ML-DSA-44 key followed by the Ed25519 key, as
 // both the wire format and the composite scheme concatenate them.
@@ -53,6 +82,9 @@ func parseMLDSA44Ed25519Key(in []byte) (ssh.PublicKey, error) {
 	}
 	if err := ssh.Unmarshal(in, &wire); err != nil {
 		return nil, err
+	}
+	if wire.Name != KeyAlgoMLDSA44Ed25519 {
+		return nil, fmt.Errorf("ssh: key type %q is not %s", wire.Name, KeyAlgoMLDSA44Ed25519)
 	}
 	if len(wire.Key) != mldsa44PublicKeySize+ed25519.PublicKeySize {
 		return nil, fmt.Errorf("ssh: invalid %s key size %d", KeyAlgoMLDSA44Ed25519, len(wire.Key))
@@ -84,15 +116,9 @@ func (k *mldsa44Ed25519Key) Verify(data []byte, sig *ssh.Signature) error {
 	if len(sig.Blob) != mldsa44SignatureSize+ed25519.SignatureSize {
 		return fmt.Errorf("ssh: invalid %s signature size %d", KeyAlgoMLDSA44Ed25519, len(sig.Blob))
 	}
-	digest := sha512.Sum512(data)
-	message := make([]byte, 0, len(compositePrefix)+len(compositeLabel)+1+len(digest))
-	message = append(message, compositePrefix...)
-	message = append(message, compositeLabel...)
-	message = append(message, 0) // empty context, as OpenSSH passes none
-	message = append(message, digest[:]...)
-
+	message := compositeMessage(mldsa44Ed25519Label, data)
 	mldsaOK := mldsa.Verify(k.mldsa, message, sig.Blob[:mldsa44SignatureSize],
-		&mldsa.Options{Context: compositeLabel}) == nil
+		&mldsa.Options{Context: mldsa44Ed25519Label}) == nil
 	ed25519OK := ed25519.Verify(k.ed25519, message, sig.Blob[mldsa44SignatureSize:])
 	if !mldsaOK || !ed25519OK {
 		return errors.New("ssh: signature did not verify")
@@ -135,10 +161,10 @@ func parseAnyPublicKeyBlob(in []byte) (ssh.PublicKey, error) {
 		Rest []byte `ssh:"rest"`
 	}
 	if ssh.Unmarshal(in, &name) == nil {
-		switch name.Name {
-		case KeyAlgoMLDSA44Ed25519:
-			return parseMLDSA44Ed25519Key(in)
-		case mldsa44Ed25519CertAlgo:
+		if parse, ok := hybridKeyParsers[name.Name]; ok {
+			return parse(in)
+		}
+		if _, ok := hybridCertKeyType(name.Name); ok {
 			cert, err := parseCertificateWithMLDSA(in)
 			if err != nil {
 				return nil, err
@@ -169,8 +195,13 @@ func verifiablePublicKey(pk ssh.PublicKey) (ssh.PublicKey, error) {
 	if _, ok := pk.(*agent.Key); ok && isCertificateType(pk.Type()) {
 		return parseKeyBlob(pk.Marshal())
 	}
-	if _, ok := pk.(*mldsa44Ed25519Key); ok || pk.Type() != KeyAlgoMLDSA44Ed25519 {
+	switch pk.(type) {
+	case *mldsa44Ed25519Key, *mldsa87P384Key:
 		return pk, nil
 	}
-	return parseMLDSA44Ed25519Key(pk.Marshal())
+	parse, ok := hybridKeyParsers[pk.Type()]
+	if !ok {
+		return pk, nil
+	}
+	return parse(pk.Marshal())
 }

@@ -176,9 +176,10 @@ entry's patterns, and those principals are reported. The CA key must be a
 plain key, not a certificate.
 
 Supported CA keys include `ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`
-and the hybrid `ssh-mldsa44-ed25519`. A hybrid subject key appears in a user
-certificate as `ssh-mldsa44-ed25519-cert`. For `cert-authority` entries, RSA
-CA signatures must use `rsa-sha2-256` or `rsa-sha2-512`.
+and the hybrid key types `ssh-mldsa44-ed25519` and `ssh-mldsa87-p384`.
+A hybrid certificate type is the subject key type followed by `-cert`, for
+example `ssh-mldsa87-p384-cert`. For `cert-authority` entries, RSA CA
+signatures must use `rsa-sha2-256` or `rsa-sha2-512`.
 
 
 ## Comment

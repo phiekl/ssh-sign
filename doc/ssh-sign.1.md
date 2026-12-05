@@ -23,8 +23,8 @@ signer's public key and a namespace that identifies the purpose of the signed
 data. **verify** uses an allowed signers file to decide which keys to trust.
 **check** can instead take a trusted key directly.
 
-The OpenSSH **ssh-mldsa44-ed25519** hybrid key type is supported, also in
-certificates and as a CA.
+**ssh-sign** supports the OpenSSH hybrid key types **ssh-mldsa44-ed25519** and
+**ssh-mldsa87-p384** as plain keys, certificate subject keys and CA keys.
 
 ## Common options
 

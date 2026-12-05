@@ -177,8 +177,8 @@ func (s mldsa44Ed25519Signer) PublicKey() ssh.PublicKey {
 
 func (s mldsa44Ed25519Signer) Sign(_ io.Reader, data []byte) (*ssh.Signature, error) {
 	digest := sha512.Sum512(data)
-	message := append([]byte(compositePrefix+compositeLabel+"\x00"), digest[:]...)
-	sig, err := s.mldsa.Sign(nil, message, &mldsa.Options{Context: compositeLabel})
+	message := append([]byte(compositePrefix+mldsa44Ed25519Label+"\x00"), digest[:]...)
+	sig, err := s.mldsa.Sign(nil, message, &mldsa.Options{Context: mldsa44Ed25519Label})
 	if err != nil {
 		return nil, err
 	}
@@ -215,6 +215,29 @@ func TestParsePublicKeyBlobReturnsNilKeyOnError(t *testing.T) {
 	}{"ssh-mldsa44-ed25519-cert", []byte("nonce")})
 	if pk, err := parsePublicKeyBlob(blob); pk != nil || err == nil {
 		t.Errorf("parsePublicKeyBlob() = %#v, %v, want nil and an error", pk, err)
+	}
+}
+
+// A key that reports a hybrid type must also name it in its encoding.
+func TestVerifiablePublicKeyRejectsAMismatchedHybridName(t *testing.T) {
+	for _, pk := range []ssh.PublicKey{
+		goldenMLDSA44Ed25519(t).PublicKey,
+		goldenMLDSA87P384(t).PublicKey,
+	} {
+		t.Run(pk.Type(), func(t *testing.T) {
+			var wire struct {
+				Name string
+				Rest []byte `ssh:"rest"`
+			}
+			if err := ssh.Unmarshal(pk.Marshal(), &wire); err != nil {
+				t.Fatal(err)
+			}
+			wire.Name = "ssh-ed25519"
+			wrapped := wrappedKey{format: pk.Type(), blob: ssh.Marshal(wire)}
+			if key, err := verifiablePublicKey(wrapped); err == nil {
+				t.Errorf("verifiablePublicKey() = %T, want an error", key)
+			}
+		})
 	}
 }
 
@@ -282,17 +305,26 @@ func TestMLDSACertificateAcceptsOpaqueExtension(t *testing.T) {
 }
 
 func TestSignatureCreateWithAConcreteMLDSACertificate(t *testing.T) {
-	signer := newMLDSA44Ed25519Signer(t)
-	cert := issueMLDSACertificate(t, signer, "alice@example.com")
-	sig, err := SignatureCreate(certificateTestSigner{signer, cert}, "file", strings.NewReader(goldenData))
-	if err != nil {
-		t.Fatalf("SignatureCreate() error = %v", err)
-	}
-	if err := SignatureVerify(strings.NewReader(goldenData), sig); err != nil {
-		t.Errorf("SignatureVerify() error = %v", err)
-	}
-	if err := CertificateValidAt(sig.PublicKey, time.Now()); err != nil {
-		t.Errorf("CertificateValidAt() error = %v", err)
+	for name, signer := range map[string]ssh.Signer{
+		KeyAlgoMLDSA44Ed25519: newMLDSA44Ed25519Signer(t),
+		KeyAlgoMLDSA87P384:    newMLDSA87P384Signer(t),
+	} {
+		t.Run(name, func(t *testing.T) {
+			cert := issueMLDSACertificate(t, signer, "alice@example.com")
+			sig, err := SignatureCreate(certificateTestSigner{signer, cert}, "file", strings.NewReader(goldenData))
+			if err != nil {
+				t.Fatalf("SignatureCreate() error = %v", err)
+			}
+			if got, want := sig.PublicKey.Type(), name+"-cert"; got != want {
+				t.Errorf("Type() = %q, want %q", got, want)
+			}
+			if err := SignatureVerify(strings.NewReader(goldenData), sig); err != nil {
+				t.Errorf("SignatureVerify() error = %v", err)
+			}
+			if err := CertificateValidAt(sig.PublicKey, time.Now()); err != nil {
+				t.Errorf("CertificateValidAt() error = %v", err)
+			}
+		})
 	}
 }
 

@@ -48,7 +48,7 @@ func parseCertificateWithMLDSA(blob []byte) (*Certificate, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid certificate CA key: %w", err)
 	}
-	if key.Type() != KeyAlgoMLDSA44Ed25519 && ca.Type() != KeyAlgoMLDSA44Ed25519 {
+	if !isHybridKeyType(key.Type()) && !isHybridKeyType(ca.Type()) {
 		return nil, fmt.Errorf("certificate has no ML-DSA key")
 	}
 	var sig ssh.Signature
@@ -101,8 +101,6 @@ func parseCertificateSubject(algorithm string, fields []byte) (ssh.PublicKey, []
 	var keyType string
 	var fieldCount int
 	switch algorithm {
-	case mldsa44Ed25519CertAlgo:
-		keyType, fieldCount = KeyAlgoMLDSA44Ed25519, 1
 	case ssh.CertAlgoED25519v01:
 		keyType, fieldCount = ssh.KeyAlgoED25519, 1
 	case ssh.CertAlgoRSAv01:
@@ -116,7 +114,11 @@ func parseCertificateSubject(algorithm string, fields []byte) (ssh.PublicKey, []
 	case ssh.InsecureCertAlgoDSAv01:
 		keyType, fieldCount = ssh.InsecureKeyAlgoDSA, 4
 	default:
-		return nil, nil, fmt.Errorf("unsupported certificate type %s", QuoteToken(algorithm))
+		hybrid, ok := hybridCertKeyType(algorithm)
+		if !ok {
+			return nil, nil, fmt.Errorf("unsupported certificate type %s", QuoteToken(algorithm))
+		}
+		keyType, fieldCount = hybrid, 1
 	}
 	rest := fields
 	for range fieldCount {
@@ -207,7 +209,7 @@ func marshalMLDSACertificate(cert *ssh.Certificate) ([]byte, error) {
 	blob := ssh.Marshal(struct {
 		Algorithm string
 		Nonce     []byte
-	}{mldsa44Ed25519CertAlgo, prefix.Nonce})
+	}{cert.Key.Type() + hybridCertSuffix, prefix.Nonce})
 	blob = append(blob, subject.Fields...)
 	return append(blob, prefix.Rest...), nil
 }

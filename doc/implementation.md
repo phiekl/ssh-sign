@@ -65,11 +65,23 @@ second query fails, ssh-sign cannot report the effective ABI.
 
 ## ML-DSA
 
-`TestMLDSACertificateMatchesOpenSSH` signs and verifies in both directions
-with OpenSSH, using hybrid certificates issued by Ed25519, RSA, ECDSA and
-hybrid CAs, and Ed25519, RSA and ECDSA certificates issued by a hybrid CA.
+`TestMLDSACertificateMatchesOpenSSH` checks signing and verification in both
+directions with OpenSSH. It covers hybrid subject keys certified by Ed25519,
+RSA, ECDSA and hybrid CAs, and conventional subject keys certified by hybrid
+CAs. The `ssh-mldsa87-p384` cases run only when `ssh-keygen` can generate
+those keys. The test allows `ssh-keygen -Y verify` to reject certificates
+issued by an `ssh-mldsa87-p384` CA under OpenSSH's `cert-authority` policy.
 
 The `ssh-mldsa44-ed25519` implementation uses `crypto/mldsa` and
 `crypto/ed25519`, following [OpenSSH's implementation](https://github.com/openssh/openssh-portable/blob/V_10_6_P2/ssh-mldsa-eddsa.c),
 the [SSH composite signature draft](https://datatracker.ietf.org/doc/html/draft-miller-sshm-mldsa44-ed25519-composite-sigs-00)
 and the [LAMPS composite signature draft](https://datatracker.ietf.org/doc/html/draft-ietf-lamps-pq-composite-sigs-18).
+
+The `ssh-mldsa87-p384` implementation uses `crypto/mldsa` and
+`crypto/ecdsa` with SHA-384, following [OpenSSH's implementation](https://github.com/openssh/openssh-portable/blob/master/ssh-mldsa-ecdsa.c)
+and the [SSH composite signature draft](https://datatracker.ietf.org/doc/html/draft-ietf-sshm-composite-sigs-01).
+Like OpenSSH, it requires the P-384 public point in uncompressed form and
+rejects negative values for ECDSA `r` and `s`. Each of `r` and `s` may have
+leading zero bytes, up to OpenSSH's limit of 2,049 bytes per encoding.
+`TestMLDSA87P384EncodingMatchesOpenSSH` compares key and signature encodings
+with `ssh-keygen -l` and `ssh-keygen -Y check-novalidate`.

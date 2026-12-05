@@ -506,49 +506,56 @@ func TestParsePublicKeyRejectsCertificatesOpenSSHCannotParse(t *testing.T) {
 
 // The immutable certificate supports ML-DSA encoding through all public APIs.
 func TestAsCertificateResultWorksWithMLDSASubjects(t *testing.T) {
-	line, err := os.ReadFile("testdata/mldsa44-ed25519-cert.pub")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pk, err := ParsePublicKeyLine(string(line))
-	if err != nil {
-		t.Fatalf("ParsePublicKeyLine() error = %v", err)
-	}
-	cert, err := AsCertificate(pk)
-	if err != nil {
-		t.Fatalf("AsCertificate() error = %v", err)
-	}
-	if err := CertificateValidAt(cert, time.Now()); err != nil {
-		t.Errorf("CertificateValidAt() error = %v", err)
-	}
-	if !PublicKeyEqual(cert, pk) {
-		t.Error("PublicKeyEqual() = false, want true")
-	}
-	if got, want := PublicKeyString(cert), PublicKeyString(pk); got != want {
-		t.Errorf("PublicKeyString() = %q, want %q", got, want)
-	}
-	if got, want := NewPublicKeyInfo(cert), NewPublicKeyInfo(pk); got != want {
-		t.Errorf("NewPublicKeyInfo() = %+v, want %+v", got, want)
-	}
-	sig := &Signature{Version: 1, PublicKey: pk, Namespace: "file", HashAlgorithm: HashSHA512,
-		Signature: &ssh.Signature{Format: KeyAlgoMLDSA44Ed25519}}
-	want := Armor(sig)
-	sig.PublicKey = cert
-	if got := Armor(sig); !bytes.Equal(got, want) {
-		t.Errorf("Armor() = %q, want %q", got, want)
-	}
-	_, other, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyring := agent.NewKeyring()
-	if err := keyring.Add(agent.AddedKey{PrivateKey: other}); err != nil {
-		t.Fatal(err)
-	}
-	const wantErr = "no key matched"
-	if _, err := AgentSigner(nil, nil, keyring, cert); err == nil ||
-		!strings.Contains(err.Error(), wantErr) {
-		t.Errorf("AgentSigner() error = %v, want it to contain %q", err, wantErr)
+	for keyType, file := range map[string]string{
+		KeyAlgoMLDSA44Ed25519: "mldsa44-ed25519-cert.pub",
+		KeyAlgoMLDSA87P384:    "mldsa87-p384-cert.pub",
+	} {
+		t.Run(keyType, func(t *testing.T) {
+			line, err := os.ReadFile("testdata/" + file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pk, err := ParsePublicKeyLine(string(line))
+			if err != nil {
+				t.Fatalf("ParsePublicKeyLine() error = %v", err)
+			}
+			cert, err := AsCertificate(pk)
+			if err != nil {
+				t.Fatalf("AsCertificate() error = %v", err)
+			}
+			if err := CertificateValidAt(cert, time.Now()); err != nil {
+				t.Errorf("CertificateValidAt() error = %v", err)
+			}
+			if !PublicKeyEqual(cert, pk) {
+				t.Error("PublicKeyEqual() = false, want true")
+			}
+			if got, want := PublicKeyString(cert), PublicKeyString(pk); got != want {
+				t.Errorf("PublicKeyString() = %q, want %q", got, want)
+			}
+			if got, want := NewPublicKeyInfo(cert), NewPublicKeyInfo(pk); got != want {
+				t.Errorf("NewPublicKeyInfo() = %+v, want %+v", got, want)
+			}
+			sig := &Signature{Version: 1, PublicKey: pk, Namespace: "file", HashAlgorithm: HashSHA512,
+				Signature: &ssh.Signature{Format: keyType}}
+			want := Armor(sig)
+			sig.PublicKey = cert
+			if got := Armor(sig); !bytes.Equal(got, want) {
+				t.Errorf("Armor() = %q, want %q", got, want)
+			}
+			_, other, err := ed25519.GenerateKey(rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			keyring := agent.NewKeyring()
+			if err := keyring.Add(agent.AddedKey{PrivateKey: other}); err != nil {
+				t.Fatal(err)
+			}
+			const wantErr = "no key matched"
+			if _, err := AgentSigner(nil, nil, keyring, cert); err == nil ||
+				!strings.Contains(err.Error(), wantErr) {
+				t.Errorf("AgentSigner() error = %v, want it to contain %q", err, wantErr)
+			}
+		})
 	}
 }
 
