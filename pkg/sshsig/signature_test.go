@@ -8,10 +8,12 @@ import (
 	"bytes"
 	"crypto/dsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"strings"
 	"testing"
@@ -556,5 +558,27 @@ func TestCertificateRejectsSmallRSASubject(t *testing.T) {
 	}
 	if err := CertificateValidAt(cert, time.Now()); err == nil || err.Error() != want {
 		t.Errorf("CertificateValidAt() = %v, want %q", err, want)
+	}
+}
+
+// OpenSSH decodes a certificate's subject key before its CA key, so a small
+// RSA subject is reported even when the CA is one it refuses.
+func TestSmallRSASubjectComesBeforeTheCA(t *testing.T) {
+	cas := map[string]ssh.Signer{
+		"DSA":          newDSASigner(t),
+		"ssh-mldsa-44": newPureMLDSASigner(t, "ssh-mldsa-44", mldsa.MLDSA44()),
+	}
+	for name, ca := range cas {
+		t.Run(name, func(t *testing.T) {
+			cert := &ssh.Certificate{Key: rsaPublicKeyOfSize(t, 768), CertType: ssh.UserCert,
+				ValidPrincipals: []string{"alice"}, ValidBefore: ssh.CertTimeInfinity}
+			if err := cert.SignCert(rand.Reader, ca); err != nil {
+				t.Fatal(err)
+			}
+			_, err := ParsePublicKeyBlob(cert.Marshal())
+			if !errors.As(err, new(*KeySizeError)) {
+				t.Errorf("ParsePublicKeyBlob() error = %v, want a *KeySizeError", err)
+			}
+		})
 	}
 }

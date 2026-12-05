@@ -99,10 +99,9 @@ func signatureRead(in io.Reader, max int64) (*Signature, error) {
 }
 
 func validateSignatureAlgorithm(sig *Signature) error {
-	// OpenSSH no longer accepts DSA signatures.
-	if publicKeyType(sig.PublicKey) == ssh.InsecureKeyAlgoDSA ||
-		sig.Signature.Format == ssh.InsecureKeyAlgoDSA {
-		return fmt.Errorf("unsupported signature algorithm %q", ssh.InsecureKeyAlgoDSA)
+	// Signers, such as an agent's, can hold keys parsing refuses.
+	if keyType := publicKeyType(sig.PublicKey); !supportedKeyTypes[keyType] {
+		return fmt.Errorf("unsupported signature algorithm %q", keyType)
 	}
 	if publicKeyType(sig.PublicKey) == ssh.KeyAlgoRSA &&
 		sig.Signature.Format != ssh.KeyAlgoRSASHA256 &&

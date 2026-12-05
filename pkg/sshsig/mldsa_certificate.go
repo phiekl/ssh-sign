@@ -111,8 +111,6 @@ func parseCertificateSubject(algorithm string, fields []byte) (ssh.PublicKey, []
 		keyType, fieldCount = ssh.KeyAlgoSKED25519, 2
 	case ssh.CertAlgoSKECDSA256v01:
 		keyType, fieldCount = ssh.KeyAlgoSKECDSA256, 3
-	case ssh.InsecureCertAlgoDSAv01:
-		keyType, fieldCount = ssh.InsecureKeyAlgoDSA, 4
 	default:
 		hybrid, ok := hybridCertKeyType(algorithm)
 		if !ok {

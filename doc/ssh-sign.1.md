@@ -212,11 +212,17 @@ Create a KRL with **ssh-keygen -k** to revoke keys, fingerprints, or
 individual certificates by serial number or key ID. See KEY REVOCATION LISTS
 in **ssh-keygen**(1) for the syntax.
 
-Verification fails if a list cannot be read or parsed, rather than skipping
-the bad part. This includes a text list line that is not a valid key, a
-certificate with an invalid CA signature, and a KRL with an unsupported
-critical extension or signature section. Unlike **ssh-keygen**, **ssh-sign**
-also fails on a text list line starting with a NUL byte.
+Verification fails if a list cannot be read or parsed. Parse errors include
+invalid keys, unsupported key types such as **ssh-dss** (DSA), certificates
+with invalid CA signatures or RSA CA keys smaller than 1024 bits, and KRLs
+with unsupported critical extensions or signature sections. A text list line
+starting with a NUL byte is also a parse error in **ssh-sign**. **ssh-keygen**
+ignores such lines.
+
+Like **ssh-keygen**, **ssh-sign** skips a text list line with an RSA key
+smaller than 1024 bits, or a certificate of one, instead of failing. The
+line's key type must still be one **ssh-keygen** recognizes. The key size is
+checked before the rest of the line, including the certificate's CA key.
 
 On Unix, the config directory, the config file, the signers and revoked
 directories and their selected files must be owned by the current user or

@@ -100,12 +100,11 @@ func parseText(r io.Reader, source string) (*List, error) {
 			continue
 		}
 		pk, err := parseLine(line)
-		// ssh-keygen skips keys it refuses for their length.
-		if errors.As(err, new(*sshsig.KeySizeError)) {
-			continue
-		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", helper.Location(source, n), err)
+		}
+		if pk == nil {
+			continue
 		}
 		l.Keys = append(l.Keys, Key{Source: source, Line: n, PublicKey: pk})
 	}
@@ -123,13 +122,28 @@ func parseKRLSource(data []byte, source string) (*List, error) {
 	return &List{krls: []krlSource{{source: source, list: list}}}, nil
 }
 
-// parseLine requires the key type, unlike sshsig.ParsePublicKeyLine.
+// parseLine requires the key type, unlike sshsig.ParsePublicKeyLine. It
+// returns no key for a line ssh-keygen skips.
 func parseLine(line string) (ssh.PublicKey, error) {
 	fields := strings.FieldsFunc(line, func(r rune) bool { return r == ' ' || r == '\t' })
 	if len(fields) < 2 {
 		return nil, fmt.Errorf("expected a key type and key")
 	}
 	pk, err := sshsig.ParsePublicKey(fields[1])
+	if err == nil {
+		err = sshsig.CheckKeyType(pk)
+	}
+	if err == nil {
+		err = sshsig.CheckKeySize(pk)
+	}
+	// ssh-keygen skips keys it refuses for their length, after reading a
+	// known type and before comparing it to the key's.
+	if errors.As(err, new(*sshsig.KeySizeError)) {
+		if !sshsig.KnownKeyType(fields[0]) {
+			return nil, fmt.Errorf("unknown key type %s", sshsig.QuoteToken(fields[0]))
+		}
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("invalid ssh public key: %w", err)
 	}

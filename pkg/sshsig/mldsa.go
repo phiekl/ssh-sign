@@ -127,8 +127,25 @@ func (k *mldsa44Ed25519Key) Verify(data []byte, sig *ssh.Signature) error {
 }
 
 // parsePublicKeyBlob extends ssh.ParsePublicKey with the key types x/crypto
-// does not know, and rejects certificates OpenSSH cannot parse.
+// does not know, and rejects certificates OpenSSH cannot parse. Like OpenSSH,
+// it checks an RSA key's e and n before any later field.
 func parsePublicKeyBlob(in []byte) (ssh.PublicKey, error) {
+	rsaErr := checkRSABlob(in)
+	pk, err := decodePublicKeyBlob(in)
+	switch {
+	case errors.As(rsaErr, new(*KeySizeError)):
+		// OpenSSH refuses a small RSA key before any later field. Callers
+		// check the size of a parsed key themselves.
+		if err != nil {
+			return nil, rsaErr
+		}
+	case rsaErr != nil && err == nil:
+		return nil, rsaErr
+	}
+	return pk, err
+}
+
+func decodePublicKeyBlob(in []byte) (ssh.PublicKey, error) {
 	pk, err := parseAnyPublicKeyBlob(in)
 	if err != nil {
 		return nil, err
@@ -161,6 +178,9 @@ func parseAnyPublicKeyBlob(in []byte) (ssh.PublicKey, error) {
 		Rest []byte `ssh:"rest"`
 	}
 	if ssh.Unmarshal(in, &name) == nil {
+		if !isParsedKeyType(name.Name) {
+			return nil, &unknownKeyTypeError{name.Name}
+		}
 		if parse, ok := hybridKeyParsers[name.Name]; ok {
 			return parse(in)
 		}
@@ -175,11 +195,21 @@ func parseAnyPublicKeyBlob(in []byte) (ssh.PublicKey, error) {
 	pk, err := ssh.ParsePublicKey(in)
 	if err != nil && isCertificateType(name.Name) {
 		// The standard parser cannot parse an ML-DSA CA key inside a certificate.
-		if cert, certErr := parseCertificateWithMLDSA(in); certErr == nil {
+		cert, certErr := parseCertificateWithMLDSA(in)
+		if certErr == nil {
 			return cert, nil
 		}
+		if errors.As(certErr, new(*unknownKeyTypeError)) {
+			return nil, certErr
+		}
 	}
-	return pk, err
+	if err != nil {
+		return nil, err
+	}
+	if err := checkCertificateCAType(pk); err != nil {
+		return nil, err
+	}
+	return pk, nil
 }
 
 // verifiablePublicKey swaps a key x/crypto cannot verify with, such as an

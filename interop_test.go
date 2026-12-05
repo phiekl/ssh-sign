@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/dsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/mldsa"
@@ -90,6 +91,47 @@ func generateOpenSSHKey(t *testing.T, keygen, keyType, path string) string {
 		t.Fatalf("public key = %q, want type and blob", publicKey)
 	}
 	return fields[0] + " " + fields[1]
+}
+
+// dsaKeyLine returns a DSA public key, which x/crypto may no longer encode.
+func dsaKeyLine(t *testing.T) string {
+	t.Helper()
+	var key dsa.PrivateKey
+	if err := dsa.GenerateParameters(&key.Parameters, rand.Reader, dsa.L1024N160); err != nil {
+		t.Fatal(err)
+	}
+	if err := dsa.GenerateKey(&key, rand.Reader); err != nil {
+		t.Fatal(err)
+	}
+	return "ssh-dss " + base64.StdEncoding.EncodeToString(ssh.Marshal(struct {
+		Name       string
+		P, Q, G, Y *big.Int
+	}{"ssh-dss", key.P, key.Q, key.G, key.Y}))
+}
+
+// keygenReadsDSA reports whether keygen predates OpenSSH 10.0 or was built
+// with DSA support.
+func keygenReadsDSA(t *testing.T, keygen, line string) bool {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "dsa.pub")
+	if err := os.WriteFile(path, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, code := runProgramStatus(t, "", keygen, "-l", "-f", path)
+	return code == 0
+}
+
+// pureMLDSAKeyLine returns an ssh-mldsa-44 key as x/crypto encodes it.
+func pureMLDSAKeyLine(t *testing.T) string {
+	t.Helper()
+	key, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "ssh-mldsa-44 " + base64.StdEncoding.EncodeToString(ssh.Marshal(struct {
+		Name string
+		Key  []byte
+	}{"ssh-mldsa-44", key.PublicKey().Bytes()}))
 }
 
 func writeAllowedSigner(t *testing.T, path, principal, keyLine string) {
@@ -574,6 +616,18 @@ func TestAllowedSignersMatchesOpenSSH(t *testing.T) {
 		{
 			name: "unknown option before a usable one",
 			line: `bob@example.com unknownopt="x" ` + keyLine + "\n" +
+				"alice@example.com " + keyLine,
+			principal: "alice@example.com", wantAccepted: true,
+		},
+		{
+			name: "DSA key before a usable one",
+			line: "bob@example.com " + dsaKeyLine(t) + "\n" +
+				"alice@example.com " + keyLine,
+			principal: "alice@example.com", wantAccepted: true,
+		},
+		{
+			name: "pure ML-DSA key before a usable one",
+			line: "bob@example.com " + pureMLDSAKeyLine(t) + "\n" +
 				"alice@example.com " + keyLine,
 			principal: "alice@example.com", wantAccepted: true,
 		},
@@ -1158,6 +1212,7 @@ func TestRevokedKeysMatchOpenSSH(t *testing.T) {
 		}
 	})
 
+	dsaLine := dsaKeyLine(t)
 	tests := []struct {
 		name, content string
 		// revokedPlain and revokedCert report which signatures are rejected.
@@ -1178,6 +1233,10 @@ func TestRevokedKeysMatchOpenSSH(t *testing.T) {
 		{name: "garbage after other key", content: otherLine + "\ngarbage\n",
 			revokedPlain: true, revokedCert: true},
 		{name: "type only", content: "ssh-ed25519\n", revokedPlain: true, revokedCert: true},
+		// OpenSSH 10.0 stopped reading DSA keys, and none reads pure ML-DSA keys.
+		{name: "DSA key", content: dsaLine + "\n", revokedPlain: true, revokedCert: true,
+			stricter: keygenReadsDSA(t, keygen, dsaLine)},
+		{name: "pure ML-DSA key", content: pureMLDSAKeyLine(t) + "\n", revokedPlain: true, revokedCert: true},
 		{name: "no type", content: strings.Fields(otherLine)[1] + "\n",
 			revokedPlain: true, revokedCert: true},
 		{name: "type mismatch", content: "ssh-rsa " + strings.Fields(otherLine)[1] + "\n",
@@ -1898,6 +1957,18 @@ func TestSmallRSAKeysMatchOpenSSH(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var dsaKey dsa.PrivateKey
+	if err := dsa.GenerateParameters(&dsaKey.Parameters, rand.Reader, dsa.L1024N160); err != nil {
+		t.Fatal(err)
+	}
+	if err := dsa.GenerateKey(&dsaKey, rand.Reader); err != nil {
+		t.Fatal(err)
+	}
+	dsaCA, err := ssh.NewSignerFromKey(&dsaKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromDSA := certify(small.PublicKey(), dsaCA)
 	fromSmallCA := certify(alice.PublicKey(), smallCA)
 	fromSmallCASigner, err := ssh.NewCertSigner(fromSmallCA, alice)
 	if err != nil {
@@ -1924,12 +1995,15 @@ func TestSmallRSAKeysMatchOpenSSH(t *testing.T) {
 	smallCASection := ssh.Marshal(struct{ CA, Reserved []byte }{CA: small.PublicKey().Marshal()})
 	smallCASection = append(smallCASection, record(0x23, ssh.Marshal(struct{ ID string }{"other"}))...)
 
-	for _, tt := range []struct {
+	type smallRSACase struct {
 		name, allowed, signature, revoked string
 		accept                            bool
 		// stderr is part of ssh-sign's refusal.
 		stderr string
-	}{
+		// since10_3 marks a label OpenSSH before 10.3 does not know.
+		since10_3 bool
+	}
+	tests := []smallRSACase{
 		{name: "1024-bit signer", allowed: principal + " " + line(rsa1024.PublicKey()),
 			signature: sign("rsa1024.sig", rsa1024), accept: true},
 		{name: "1023-bit signer", allowed: principal + " " + line(small1023.PublicKey()),
@@ -1952,6 +2026,15 @@ func TestSmallRSAKeysMatchOpenSSH(t *testing.T) {
 			revoked: write("revoked_small", line(small.PublicKey())+"\n"), accept: true},
 		{name: "text list with a certificate of a 768-bit key", allowed: aliceLine, signature: aliceSig,
 			revoked: write("revoked_small_cert", line(smallCert.PublicKey())+"\n"), accept: true},
+		// ssh-keygen reads the declared type before the key.
+		{name: "text list with a 768-bit certificate of an unknown type", allowed: aliceLine,
+			signature: aliceSig, stderr: "unknown key type",
+			revoked: write("revoked_small_cert_unknown",
+				"ssh-unknown "+strings.Fields(line(smallCert.PublicKey()))[1]+"\n")},
+		// ssh-keygen reads the subject key before the CA key.
+		{name: "text list with a certificate of a 768-bit key from a DSA CA", allowed: aliceLine,
+			signature: aliceSig, accept: true,
+			revoked: write("revoked_small_cert_dsa", line(fromDSA)+"\n")},
 		{name: "text list with a certificate from a 768-bit CA", allowed: aliceLine, signature: aliceSig,
 			revoked: write("revoked_small_ca", line(fromSmallCA)+"\n"),
 			stderr:  "certificate CA key: RSA key size 768 is below the minimum of 1024"},
@@ -1962,7 +2045,72 @@ func TestSmallRSAKeysMatchOpenSSH(t *testing.T) {
 		{name: "KRL with a 768-bit CA", allowed: aliceLine, signature: aliceSig,
 			revoked: krl("small_ca.krl", 1, smallCASection),
 			stderr:  "RSA key size 768 is below the minimum of 1024"},
+	}
+	// ssh-keygen compares a known declared type with the key's only after
+	// skipping a key refused for its length.
+	for i, label := range []string{
+		ssh.KeyAlgoED25519,
+		ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512, ssh.CertAlgoRSASHA256v01, ssh.CertAlgoRSASHA512v01,
+		"webauthn-sk-ecdsa-sha2-nistp256@openssh.com", "webauthn-sk-ecdsa-sha2-nistp256-cert-v01@openssh.com",
 	} {
+		since10_3 := label == "webauthn-sk-ecdsa-sha2-nistp256-cert-v01@openssh.com"
+		tests = append(tests, smallRSACase{name: "text list with a 768-bit certificate named " + label,
+			allowed: aliceLine, signature: aliceSig, accept: true, since10_3: since10_3,
+			revoked: write(fmt.Sprintf("revoked_small_cert_label%d", i),
+				label+" "+strings.Fields(line(smallCert.PublicKey()))[1]+"\n")},
+			smallRSACase{name: "text list with a 768-bit key named " + label,
+				allowed: aliceLine, signature: aliceSig, accept: true, since10_3: since10_3,
+				revoked: write(fmt.Sprintf("revoked_small_label%d", i),
+					label+" "+strings.Fields(line(small.PublicKey()))[1]+"\n")})
+	}
+	// ssh-keygen checks the length right after decoding e and n, and refuses
+	// a malformed e or n first.
+	e, n := big.NewInt(65537).Bytes(), append([]byte{0}, small.PublicKey().(ssh.CryptoPublicKey).CryptoPublicKey().(*rsa.PublicKey).N.Bytes()...)
+	var certFields struct {
+		Name  string
+		Nonce []byte
+		E, N  *big.Int
+		Rest  []byte `ssh:"rest"`
+	}
+	if err := ssh.Unmarshal(smallCert.PublicKey().Marshal(), &certFields); err != nil {
+		t.Fatal(err)
+	}
+	badType := append([]byte{}, certFields.Rest...)
+	badType[8+3] = 3 // serial (8 bytes), then the uint32 type
+	rsaFields := func(name string, cert bool, e, n, rest []byte) []byte {
+		blob := ssh.Marshal(struct{ Name string }{name})
+		if cert {
+			blob = append(blob, ssh.Marshal(struct{ Nonce []byte }{certFields.Nonce})...)
+		}
+		blob = append(blob, ssh.Marshal(struct{ E, N []byte }{e, n})...)
+		return append(blob, rest...)
+	}
+	for i, tt := range []struct {
+		name, label string
+		blob        []byte
+		accept      bool
+	}{
+		{"key with trailing data", ssh.KeyAlgoRSA, rsaFields(ssh.KeyAlgoRSA, false, e, n, []byte("junk")), true},
+		{"key encoded as rsa-sha2-256", ssh.KeyAlgoRSA, rsaFields(ssh.KeyAlgoRSASHA256, false, e, n, nil), true},
+		{"certificate of type 3", ssh.CertAlgoRSAv01, rsaFields(ssh.CertAlgoRSAv01, true, e, n, badType), true},
+		{"certificate encoded as rsa-sha2-512", ssh.CertAlgoRSAv01,
+			rsaFields(ssh.CertAlgoRSASHA512v01, true, e, n, certFields.Rest), true},
+		{"certificate with a negative exponent", ssh.CertAlgoRSAv01,
+			rsaFields(ssh.CertAlgoRSAv01, true, []byte{0x81, 0, 1}, n, certFields.Rest), false},
+		{"key with an overlong exponent", ssh.KeyAlgoRSA,
+			rsaFields(ssh.KeyAlgoRSA, false, append(make([]byte, 2049), e...), n, nil), false},
+		{"key with a negative modulus", ssh.KeyAlgoRSA, rsaFields(ssh.KeyAlgoRSA, false, e, n[1:], nil), false},
+	} {
+		row := smallRSACase{name: "text list with a 768-bit " + tt.name, allowed: aliceLine,
+			signature: aliceSig, accept: tt.accept,
+			revoked: write(fmt.Sprintf("revoked_rsa_fields%d", i),
+				tt.label+" "+base64.StdEncoding.EncodeToString(tt.blob)+"\n")}
+		if !tt.accept {
+			row.stderr = "failed parsing revoked keys"
+		}
+		tests = append(tests, row)
+	}
+	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			allowed := write("allowed_signers", tt.allowed+"\n")
 			ourArgs := []string{"verify", "-a", allowed, "-f", dataPath, "-s", tt.signature,
@@ -1975,7 +2123,7 @@ func TestSmallRSAKeysMatchOpenSSH(t *testing.T) {
 			}
 			_, stderr, ourCode := run(t, ourArgs...)
 			openSSHOutput, openSSHCode := runProgramStatus(t, data, keygen, openSSHArgs...)
-			if (openSSHCode == 0) != tt.accept {
+			if (openSSHCode == 0) != tt.accept && !(tt.since10_3 && openSSHCode != 0) {
 				t.Errorf("OpenSSH accepted = %v, want %v (output: %q)", openSSHCode == 0, tt.accept, openSSHOutput)
 			}
 			if (ourCode == 0) != tt.accept || !strings.Contains(stderr, tt.stderr) {

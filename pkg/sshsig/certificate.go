@@ -219,11 +219,14 @@ func certificateSignatureValid(pk ssh.PublicKey, cert *ssh.Certificate) error {
 	if err := checkCertificateKeys(cert); err != nil {
 		return err
 	}
-	if cert.SignatureKey.Type() == ssh.InsecureKeyAlgoDSA ||
-		cert.Signature.Format == ssh.InsecureKeyAlgoDSA {
-		return fmt.Errorf("unsupported certificate signature algorithm %q", ssh.InsecureKeyAlgoDSA)
+	// OpenSSH decodes the subject key before the CA key.
+	if err := checkRSAKeySize(cert.Key); err != nil {
+		return err
 	}
-	if err := checkCertificateKeySizes(cert); err != nil {
+	if keyType := cert.SignatureKey.Type(); !supportedKeyTypes[keyType] {
+		return fmt.Errorf("unsupported certificate signature algorithm %q", keyType)
+	}
+	if err := checkCAKeySize(cert); err != nil {
 		return err
 	}
 	blob := encodable(pk).Marshal()

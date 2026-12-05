@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 Philip Eklöf
+//
+// SPDX-License-Identifier: MIT
+
+package sshsig
+
+import (
+	"fmt"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// supportedKeyTypes are the plain key types OpenSSH reads. x/crypto reads
+// others, such as pure ML-DSA.
+var supportedKeyTypes = map[string]bool{
+	ssh.KeyAlgoRSA:        true,
+	ssh.KeyAlgoECDSA256:   true,
+	ssh.KeyAlgoECDSA384:   true,
+	ssh.KeyAlgoECDSA521:   true,
+	ssh.KeyAlgoSKECDSA256: true,
+	ssh.KeyAlgoED25519:    true,
+	ssh.KeyAlgoSKED25519:  true,
+	KeyAlgoMLDSA44Ed25519: true,
+	KeyAlgoMLDSA87P384:    true,
+}
+
+var supportedCertificateTypes = map[string]bool{
+	ssh.CertAlgoRSAv01:        true,
+	ssh.CertAlgoECDSA256v01:   true,
+	ssh.CertAlgoECDSA384v01:   true,
+	ssh.CertAlgoECDSA521v01:   true,
+	ssh.CertAlgoSKECDSA256v01: true,
+	ssh.CertAlgoED25519v01:    true,
+	ssh.CertAlgoSKED25519v01:  true,
+}
+
+// keyTypeLabels are the further names OpenSSH's key table gives RSA and
+// security keys. A key line may declare them.
+var keyTypeLabels = map[string]bool{
+	ssh.KeyAlgoRSASHA256:                                   true,
+	ssh.KeyAlgoRSASHA512:                                   true,
+	ssh.CertAlgoRSASHA256v01:                               true,
+	ssh.CertAlgoRSASHA512v01:                               true,
+	"webauthn-sk-ecdsa-sha2-nistp256@openssh.com":          true,
+	"webauthn-sk-ecdsa-sha2-nistp256-cert-v01@openssh.com": true,
+}
+
+// KnownKeyType reports whether OpenSSH recognizes keyType as the declared type
+// of a key line.
+func KnownKeyType(keyType string) bool {
+	return isSupportedKeyType(keyType) || keyTypeLabels[keyType]
+}
+
+func isSupportedKeyType(keyType string) bool {
+	_, hybrid := hybridCertKeyType(keyType)
+	return hybrid || supportedKeyTypes[keyType] || supportedCertificateTypes[keyType]
+}
+
+// isParsedKeyType adds DSA keys, which parse as in v0.5.1, and signature
+// algorithms, which x/crypto names in its error.
+func isParsedKeyType(keyType string) bool {
+	switch keyType {
+	case ssh.InsecureKeyAlgoDSA, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512,
+		ssh.CertAlgoRSASHA256v01, ssh.CertAlgoRSASHA512v01:
+		return true
+	}
+	return isSupportedKeyType(keyType)
+}
+
+// CheckKeyType refuses a DSA key, which this package parses and OpenSSH no
+// longer reads. Parsing already refuses certificates of and from one.
+func CheckKeyType(pk ssh.PublicKey) error {
+	if pk.Type() == ssh.InsecureKeyAlgoDSA {
+		return &unknownKeyTypeError{pk.Type()}
+	}
+	return nil
+}
+
+// unknownKeyTypeError keeps the wording of x/crypto v0.47.0, which left the
+// name unquoted for the caller to escape.
+type unknownKeyTypeError struct {
+	keyType string
+}
+
+func (e *unknownKeyTypeError) Error() string {
+	return "ssh: unknown key algorithm: " + e.keyType
+}
+
+// checkCertificateCAType refuses a certificate x/crypto parsed whose CA key
+// type parsing refuses.
+func checkCertificateCAType(pk ssh.PublicKey) error {
+	cert, ok := pk.(*ssh.Certificate)
+	if !ok || cert.SignatureKey == nil {
+		return nil
+	}
+	if keyType := cert.SignatureKey.Type(); supportedKeyTypes[keyType] || keyType == ssh.InsecureKeyAlgoDSA {
+		return nil
+	}
+	return fmt.Errorf("invalid certificate CA key: %w", &unknownKeyTypeError{cert.SignatureKey.Type()})
+}

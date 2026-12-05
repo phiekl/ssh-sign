@@ -247,3 +247,12 @@ func TestKRLRejectsSmallRSACAKeys(t *testing.T) {
 		t.Errorf("Parse(small explicit key) error = %v, want nil", err)
 	}
 }
+
+func TestKRLRejectsDSACAKeys(t *testing.T) {
+	ca := ssh.Marshal(struct{ CA, Reserved []byte }{CA: newDSASigner(t).PublicKey().Marshal()})
+	_, err := Parse(bytes.NewReader(krlDocument(krlRecord(krlCertificates, ca))))
+	const want = "invalid KRL public key: ssh: unknown key algorithm: ssh-dss"
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Parse() error = %v, want %q", err, want)
+	}
+}

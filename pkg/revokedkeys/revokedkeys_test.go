@@ -5,8 +5,10 @@
 package revokedkeys
 
 import (
+	"crypto/dsa"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"math/big"
@@ -26,6 +28,22 @@ func newSigner(t *testing.T) ssh.Signer {
 	signer, err := ssh.NewSignerFromKey(priv)
 	if err != nil {
 		t.Fatalf("creating signer: %v", err)
+	}
+	return signer
+}
+
+func newDSASigner(t *testing.T) ssh.Signer {
+	t.Helper()
+	var key dsa.PrivateKey
+	if err := dsa.GenerateParameters(&key.Parameters, rand.Reader, dsa.L1024N160); err != nil {
+		t.Fatalf("generating DSA parameters: %v", err)
+	}
+	if err := dsa.GenerateKey(&key, rand.Reader); err != nil {
+		t.Fatalf("generating DSA key: %v", err)
+	}
+	signer, err := ssh.NewSignerFromKey(&key)
+	if err != nil {
+		t.Fatalf("creating DSA signer: %v", err)
 	}
 	return signer
 }
@@ -197,8 +215,31 @@ func TestRevokedFailsOnAnUnparseableCertificate(t *testing.T) {
 	}
 }
 
+// ssh-keygen fails a list with a DSA key, which it no longer reads.
+func TestParseRejectsDSAKeys(t *testing.T) {
+	dsa := newDSASigner(t)
+	signer := newSigner(t)
+	dsaLine := ssh.InsecureKeyAlgoDSA + " " + base64.StdEncoding.EncodeToString(dsa.PublicKey().Marshal())
+	tests := map[string]struct{ content, want string }{
+		"key": {dsaLine, "ssh: unknown key algorithm: ssh-dss"},
+		"certificate from a DSA CA": {
+			keyLine(issue(t, dsa, signer.PublicKey())),
+			`unsupported certificate signature algorithm "ssh-dss"`,
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ParseSource(strings.NewReader(tt.content+"\n"), "revoked"); err == nil ||
+				!strings.Contains(err.Error(), tt.want) {
+				t.Errorf("ParseSource() error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
 // ssh-keygen skips a line refused for its key length, such as a certificate
-// of a small RSA key, but fails the list on a certificate from one.
+// of a small RSA key, but fails the list on a certificate from one. It reads
+// the declared type first, and only the blob's type afterwards.
 func TestParseSkipsSmallRSACertificateSubjects(t *testing.T) {
 	n := new(big.Int).Lsh(big.NewInt(1), 767)
 	small, err := ssh.ParsePublicKey(ssh.Marshal(struct {
@@ -209,9 +250,31 @@ func TestParseSkipsSmallRSACertificateSubjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	ca, other := newSigner(t), newSigner(t)
-	l := parse(t, keyLine(issue(t, ca, small))+"\n"+keyLine(other.PublicKey())+"\n")
-	if len(l.Keys) != 1 || l.Keys[0].Line != 2 {
-		t.Errorf("Keys = %+v, want only line 2", l.Keys)
+	blob := strings.Fields(keyLine(issue(t, ca, small)))[1]
+	for _, label := range []string{
+		ssh.CertAlgoRSAv01, ssh.KeyAlgoRSA, ssh.KeyAlgoED25519,
+		ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512, ssh.CertAlgoRSASHA256v01, ssh.CertAlgoRSASHA512v01,
+		"webauthn-sk-ecdsa-sha2-nistp256@openssh.com", "webauthn-sk-ecdsa-sha2-nistp256-cert-v01@openssh.com",
+	} {
+		for _, key := range []string{blob, strings.Fields(keyLine(small))[1]} {
+			l := parse(t, label+" "+key+"\n"+keyLine(other.PublicKey())+"\n")
+			if len(l.Keys) != 1 || l.Keys[0].Line != 2 {
+				t.Errorf("%s: Keys = %+v, want only line 2", label, l.Keys)
+			}
+		}
+	}
+	if _, err := ParseSource(strings.NewReader("ssh-unknown "+blob+"\n"), "revoked"); err == nil ||
+		!strings.Contains(err.Error(), `unknown key type "ssh-unknown"`) {
+		t.Errorf("ParseSource(unknown key type) error = %v, want an unknown key type error", err)
+	}
+	// ssh-keygen reads the subject key before the CA key.
+	fromDSA := issue(t, newDSASigner(t), small)
+	bothSmall := issue(t, ca, small)
+	bothSmall.SignatureKey = small
+	for name, cert := range map[string]*ssh.Certificate{"DSA CA": fromDSA, "small CA": bothSmall} {
+		if l := parse(t, keyLine(cert)+"\n"); len(l.Keys) != 0 {
+			t.Errorf("%s: Keys = %+v, want none", name, l.Keys)
+		}
 	}
 
 	fromSmallCA := issue(t, ca, other.PublicKey())
@@ -220,5 +283,72 @@ func TestParseSkipsSmallRSACertificateSubjects(t *testing.T) {
 	if _, err := ParseSource(strings.NewReader(keyLine(fromSmallCA)+"\n"), "revoked"); err == nil ||
 		!strings.Contains(err.Error(), want) {
 		t.Errorf("ParseSource(certificate from a small CA) error = %v, want %q", err, want)
+	}
+}
+
+// rsaFields returns an RSA key or certificate blob with raw e and n fields
+// after the name and, for a certificate, its nonce. rest follows them.
+func rsaFields(name string, cert bool, e, n, rest []byte) []byte {
+	blob := ssh.Marshal(struct{ Name string }{name})
+	if cert {
+		blob = append(blob, ssh.Marshal(struct{ Nonce []byte }{[]byte("nonce")})...)
+	}
+	blob = append(blob, ssh.Marshal(struct{ E, N []byte }{e, n})...)
+	return append(blob, rest...)
+}
+
+// ssh-keygen checks an RSA key's length right after decoding e and n, before
+// any later field. It refuses a malformed e or n before the length.
+func TestParseChecksRSAKeyLengthAfterTheModulus(t *testing.T) {
+	small := new(big.Int).Lsh(big.NewInt(1), 767)
+	small.Add(small, big.NewInt(1))
+	// A leading zero keeps the top bit clear, as in a canonical encoding.
+	n := append([]byte{0}, small.Bytes()...)
+	e := big.NewInt(65537).Bytes()
+	other := newSigner(t)
+
+	cert := issue(t, newSigner(t), newSigner(t).PublicKey())
+	var fields struct {
+		Name  string
+		Nonce []byte
+		Key   []byte
+		Rest  []byte `ssh:"rest"`
+	}
+	if err := ssh.Unmarshal(cert.Marshal(), &fields); err != nil {
+		t.Fatal(err)
+	}
+	// The certificate fields after an Ed25519 subject key, with a bad type.
+	certRest := fields.Rest
+	badType := append([]byte{}, certRest...)
+	badType[8+3] = 3 // serial (8 bytes), then the uint32 type
+
+	tests := map[string]struct {
+		label string
+		blob  []byte
+		skip  bool
+	}{
+		"key with trailing data":      {ssh.KeyAlgoRSA, rsaFields(ssh.KeyAlgoRSA, false, e, n, []byte("junk")), true},
+		"key encoded as rsa-sha2-256": {ssh.KeyAlgoRSA, rsaFields(ssh.KeyAlgoRSASHA256, false, e, n, nil), true},
+		"certificate of type 3": {ssh.CertAlgoRSAv01,
+			rsaFields(ssh.CertAlgoRSAv01, true, e, n, badType), true},
+		"certificate encoded as rsa-sha2-512": {ssh.CertAlgoRSAv01,
+			rsaFields(ssh.CertAlgoRSASHA512v01, true, e, n, certRest), true},
+		"negative exponent": {ssh.CertAlgoRSAv01,
+			rsaFields(ssh.CertAlgoRSAv01, true, []byte{0x81, 0, 1}, n, certRest), false},
+		"overlong exponent": {ssh.KeyAlgoRSA,
+			rsaFields(ssh.KeyAlgoRSA, false, append(make([]byte, 2049), e...), n, nil), false},
+		"negative modulus": {ssh.KeyAlgoRSA, rsaFields(ssh.KeyAlgoRSA, false, e, n[1:], nil), false},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			line := tt.label + " " + base64.StdEncoding.EncodeToString(tt.blob)
+			l, err := ParseSource(strings.NewReader(line+"\n"+keyLine(other.PublicKey())+"\n"), "revoked")
+			if tt.skip && (err != nil || len(l.Keys) != 1 || l.Keys[0].Line != 2) {
+				t.Errorf("ParseSource() = %+v, %v, want only line 2", l, err)
+			}
+			if !tt.skip && err == nil {
+				t.Errorf("ParseSource() = %+v, want an error", l)
+			}
+		})
 	}
 }

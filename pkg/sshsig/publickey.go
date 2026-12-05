@@ -70,6 +70,10 @@ func checkCertificateKeySizes(cert *ssh.Certificate) error {
 	if err := checkRSAKeySize(cert.Key); err != nil {
 		return err
 	}
+	return checkCAKeySize(cert)
+}
+
+func checkCAKeySize(cert *ssh.Certificate) error {
 	if err := checkRSAKeySize(cert.SignatureKey); err != nil {
 		// OpenSSH reports a bad CA key as SSH_ERR_KEY_CERT_INVALID_SIGN_KEY.
 		return fmt.Errorf("certificate CA key: %v", err)
@@ -81,14 +85,80 @@ func checkRSAKeySize(pk ssh.PublicKey) error {
 	if pk == nil || pk.Type() != ssh.KeyAlgoRSA {
 		return nil
 	}
-	var wire struct {
+	return checkRSABlob(pk.Marshal())
+}
+
+// checkRSABlob applies OpenSSH's checks on the e and n fields of an RSA key or
+// certificate blob, ending with the key length.
+func checkRSABlob(blob []byte) error {
+	n, isRSA := rsaBlobModulus(blob)
+	switch {
+	case !isRSA:
+		return nil
+	case n == nil:
+		return fmt.Errorf("invalid RSA key")
+	}
+	return checkRSAModulusSize(n)
+}
+
+// rsaBlobNames are the names OpenSSH decodes as RSA keys, mapped to whether
+// they are certificates.
+var rsaBlobNames = map[string]bool{
+	ssh.KeyAlgoRSA:           false,
+	ssh.KeyAlgoRSASHA256:     false,
+	ssh.KeyAlgoRSASHA512:     false,
+	ssh.CertAlgoRSAv01:       true,
+	ssh.CertAlgoRSASHA256v01: true,
+	ssh.CertAlgoRSASHA512v01: true,
+}
+
+// rsaBlobModulus decodes n from an RSA key or certificate blob as OpenSSH
+// does. n is nil if OpenSSH would refuse e or n before checking the length.
+func rsaBlobModulus(blob []byte) (n *big.Int, isRSA bool) {
+	var name struct {
 		Name string
-		E, N *big.Int
+		Rest []byte `ssh:"rest"`
 	}
-	if err := ssh.Unmarshal(pk.Marshal(), &wire); err != nil {
-		return fmt.Errorf("invalid RSA key: %w", err)
+	if ssh.Unmarshal(blob, &name) != nil {
+		return nil, false
 	}
-	if size := wire.N.BitLen(); size < minRSAKeySize {
+	cert, isRSA := rsaBlobNames[name.Name]
+	if !isRSA {
+		return nil, false
+	}
+	rest := name.Rest
+	if cert {
+		var nonce struct {
+			Nonce []byte
+			Rest  []byte `ssh:"rest"`
+		}
+		if ssh.Unmarshal(rest, &nonce) != nil {
+			return nil, true
+		}
+		rest = nonce.Rest
+	}
+	var key struct {
+		E, N []byte
+		Rest []byte `ssh:"rest"`
+	}
+	if ssh.Unmarshal(rest, &key) != nil || !isBignum2(key.E) || !isBignum2(key.N) {
+		return nil, true
+	}
+	return new(big.Int).SetBytes(key.N), true
+}
+
+// isBignum2 applies the checks of OpenSSH's sshbuf_get_bignum2, which refuses
+// negative and overlong values.
+func isBignum2(b []byte) bool {
+	const maxBytes = 16384 / 8 // SSHBUF_MAX_BIGNUM
+	if len(b) > 0 && b[0]&0x80 != 0 {
+		return false
+	}
+	return len(b) <= maxBytes || len(b) == maxBytes+1 && b[0] == 0
+}
+
+func checkRSAModulusSize(n *big.Int) error {
+	if size := n.BitLen(); size < minRSAKeySize {
 		return &KeySizeError{Size: size}
 	}
 	return nil
