@@ -685,6 +685,78 @@ func signWithOpenSSHCertificate(
 	return fields[0] + " " + fields[1], signed + ".sig"
 }
 
+// OpenSSH releases up to 10.6 accept a CA signature with the legacy ssh-rsa
+// SHA-1 algorithm. Later ones refuse it when a cert-authority entry matches,
+// as ssh-sign does, but still accept the certificate elsewhere.
+func TestSHA1RSACertificateMatchesOpenSSH(t *testing.T) {
+	keygen := requireProgram(t, "ssh-keygen")
+	sshAdd := requireProgram(t, "ssh-add")
+	startRealSSHAgent(t)
+
+	dir := t.TempDir()
+	key := filepath.Join(dir, "key")
+	other := filepath.Join(dir, "other")
+	ca := filepath.Join(dir, "ca")
+	dataPath := filepath.Join(dir, "data")
+	allowed := filepath.Join(dir, "allowed_signers")
+	revoked := filepath.Join(dir, "revoked")
+	const data = "SHA-1 CA signature test\n"
+	const principal = "alice@example.com"
+	if err := os.WriteFile(dataPath, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	generateOpenSSHKey(t, keygen, "ed25519", key)
+	otherLine := generateOpenSSHKey(t, keygen, "ed25519", other)
+	caLine := generateOpenSSHKey(t, keygen, "rsa", ca)
+	certLine, certSig := signWithOpenSSHCertificate(t, keygen, sshAdd, ca, key, dataPath,
+		"cert", "-t", ssh.KeyAlgoRSA, "-n", principal)
+	runProgram(t, "", keygen, "-Y", "sign", "-f", other, "-n", "file", dataPath)
+	otherSig := dataPath + ".sig"
+	writeAllowedSigner(t, allowed, principal, otherLine+"\n* cert-authority "+caLine)
+	if err := os.WriteFile(revoked, []byte(certLine+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, stderr, code := run(t, "verify", "-a", allowed, "-f", dataPath, "-s", certSig, "-n", "file", "-p", principal)
+	const want = `certificate signed with disallowed algorithm "ssh-rsa"`
+	if code == 0 || !strings.Contains(stderr, want) {
+		t.Errorf("verify exited %d, stderr = %q, want %q", code, stderr, want)
+	}
+	out, code := runProgramStatus(t, data, keygen, "-Y", "verify",
+		"-f", allowed, "-I", principal, "-n", "file", "-s", certSig)
+	if code == 0 {
+		t.Logf("ssh-keygen accepts the SHA-1 CA signature")
+	} else if !strings.Contains(out, "certificate signed with disallowed algorithm ssh-rsa") {
+		t.Errorf("ssh-keygen -Y verify exited %d: %s", code, out)
+	}
+
+	for _, tt := range []struct {
+		name    string
+		ours    []string
+		openSSH []string
+	}{
+		{
+			name:    "check without a key",
+			ours:    []string{"check", "-f", dataPath, "-s", certSig, "-K"},
+			openSSH: []string{"-Y", "check-novalidate", "-n", "file", "-s", certSig},
+		},
+		{
+			name: "revocation list",
+			ours: []string{"verify", "-a", allowed, "-r", revoked, "-f", dataPath,
+				"-s", otherSig, "-n", "file", "-p", principal},
+			openSSH: []string{"-Y", "verify", "-f", allowed, "-r", revoked,
+				"-I", principal, "-n", "file", "-s", otherSig},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			runProgram(t, data, keygen, tt.openSSH...)
+			if _, stderr, code := run(t, tt.ours...); code != 0 {
+				t.Errorf("exited %d, stderr = %q", code, stderr)
+			}
+		})
+	}
+}
+
 func TestMLDSACertificateMatchesOpenSSH(t *testing.T) {
 	keygen := requireProgram(t, "ssh-keygen")
 	requireKeyType(t, keygen, "mldsa44-ed25519")

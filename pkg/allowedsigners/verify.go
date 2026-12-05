@@ -117,6 +117,9 @@ func (f *File) matchEntry(
 			}
 			authorizationErr = checkCertificate()
 			if authorizationErr == nil {
+				authorizationErr = caSignatureAllowed(cert)
+			}
+			if authorizationErr == nil {
 				authorizationErr = ent.authorizePrincipal(cert, principal)
 			}
 		} else if !matchPublicKey()(ent.PublicKey) {
@@ -176,6 +179,15 @@ func (e *Entry) matchesCA(cert *ssh.Certificate) bool {
 		sshsig.PublicKeyEqual(e.PublicKey, cert.SignatureKey)
 }
 
+// caSignatureAllowed refuses a CA signature with the legacy ssh-rsa SHA-1
+// algorithm, whose collisions would let a forged certificate reuse it.
+func caSignatureAllowed(cert *ssh.Certificate) error {
+	if cert.Signature != nil && cert.Signature.Format == ssh.KeyAlgoRSA {
+		return fmt.Errorf("certificate signed with disallowed algorithm %q", ssh.KeyAlgoRSA)
+	}
+	return nil
+}
+
 // authorizePrincipal checks whether a valid certificate authorizes a principal.
 func (e *Entry) authorizePrincipal(cert *ssh.Certificate, principal string) error {
 	switch {
@@ -204,7 +216,7 @@ func (e *Entry) CertificatePrincipals(pk ssh.PublicKey) []string {
 		return nil
 	}
 	cert, err := sshsig.CertificateDetails(pk)
-	if err != nil || !e.matchesCA(cert) {
+	if err != nil || !e.matchesCA(cert) || caSignatureAllowed(cert) != nil {
 		return nil
 	}
 	return e.matchingPrincipals(cert)

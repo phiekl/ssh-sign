@@ -7,6 +7,7 @@ package allowedsigners
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"slices"
 	"strings"
 	"testing"
@@ -248,6 +249,48 @@ func TestMatchEntryCertAuthorityRejectsAForgedCertificate(t *testing.T) {
 	entry, err := f.MatchEntry(cert, "mallory@example.com", "git", at(t, "2026-06-01"))
 	if entry != nil || err == nil || !strings.Contains(err.Error(), "certificate signature") {
 		t.Errorf("MatchEntry() = %v, %v, want a certificate signature error", entry, err)
+	}
+}
+
+// OpenSSH after 10.6 refuses a CA signature with the legacy ssh-rsa SHA-1
+// algorithm when a cert-authority entry matches.
+func TestMatchEntryCertAuthorityRejectsSHA1RSASignatures(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsaCA, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := parseLines(t, "* cert-authority "+keyLine(rsaCA.PublicKey()))
+	for _, algorithm := range []string{ssh.KeyAlgoRSA, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512} {
+		t.Run(algorithm, func(t *testing.T) {
+			ca, err := ssh.NewSignerWithAlgorithms(rsaCA.(ssh.AlgorithmSigner), []string{algorithm})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cert := issue(t, ca, "alice@example.com")
+			if cert.Signature.Format != algorithm {
+				t.Fatalf("signature format = %q, want %q", cert.Signature.Format, algorithm)
+			}
+			entry, err := f.MatchEntry(cert, "alice@example.com", "git", at(t, "2026-06-01"))
+			principals := f.Entries[0].CertificatePrincipals(cert)
+			if algorithm != ssh.KeyAlgoRSA {
+				if entry == nil || err != nil || len(principals) != 1 {
+					t.Errorf("MatchEntry() = %v, %v and CertificatePrincipals() = %q, want a match",
+						entry, err, principals)
+				}
+				return
+			}
+			const want = `certificate not authorized: certificate signed with disallowed algorithm "ssh-rsa"`
+			if entry != nil || err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("MatchEntry() = %v, %v, want an error containing %q", entry, err, want)
+			}
+			if principals != nil {
+				t.Errorf("CertificatePrincipals() = %q, want nil", principals)
+			}
+		})
 	}
 }
 

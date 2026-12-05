@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/base64"
 	"fmt"
 	"os"
@@ -143,6 +144,37 @@ func TestCertificateRejectsDSACASignatures(t *testing.T) {
 	}
 	if _, err := ParsePublicKeyLine(PublicKeyString(cert)); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("ParsePublicKeyLine() error = %v, want it to contain %q", err, want)
+	}
+}
+
+// ssh-keygen parses a certificate whose CA signed with the legacy ssh-rsa SHA-1
+// algorithm, for example in a revocation list. Only cert-authority entries
+// refuse it.
+func TestCertificateParsesSHA1RSACASignatures(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerWithAlgorithms(ca.(ssh.AlgorithmSigner), []string{ssh.KeyAlgoRSA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := testCertificate(t, ssh.UserCert, 0, ssh.CertTimeInfinity)
+	if err := cert.SignCert(rand.Reader, signer); err != nil {
+		t.Fatalf("signing certificate: %v", err)
+	}
+	if cert.Signature.Format != ssh.KeyAlgoRSA {
+		t.Fatalf("signature format = %q, want %q", cert.Signature.Format, ssh.KeyAlgoRSA)
+	}
+	if err := CertificateValidAt(cert, time.Now()); err != nil {
+		t.Errorf("CertificateValidAt() error = %v", err)
+	}
+	if _, err := ParsePublicKeyLine(PublicKeyString(cert)); err != nil {
+		t.Errorf("ParsePublicKeyLine() error = %v", err)
 	}
 }
 
