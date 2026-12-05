@@ -197,7 +197,7 @@ func Verify(in io.Reader, sig *Signature) error {
 	if err != nil {
 		return err
 	}
-	return sig.PublicKey.Verify(signedData(sig.Namespace, sig.HashAlgorithm, digest), sig.Signature)
+	return verifySignature(sig.PublicKey, signedData(sig.Namespace, sig.HashAlgorithm, digest), sig.Signature)
 }
 
 // ParseSignature parses the unarmored contents of a signature file.

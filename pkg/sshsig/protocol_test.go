@@ -1133,3 +1133,67 @@ func TestSecurityKeyFieldsRejectsMalformedRest(t *testing.T) {
 		})
 	}
 }
+
+// skSigner signs as an sk-ssh-ed25519 authenticator with fixed flags.
+type skSigner struct {
+	pk    ssh.PublicKey
+	key   ed25519.PrivateKey
+	flags byte
+}
+
+func newSKSigner(t *testing.T, flags byte) skSigner {
+	t.Helper()
+	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk, err := ssh.ParsePublicKey(ssh.Marshal(struct {
+		Name        string
+		PubKey      []byte
+		Application string
+	}{ssh.KeyAlgoSKED25519, publicKey, "ssh:"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return skSigner{pk: pk, key: privateKey, flags: flags}
+}
+
+func (s skSigner) PublicKey() ssh.PublicKey { return s.pk }
+
+func (s skSigner) Sign(_ io.Reader, data []byte) (*ssh.Signature, error) {
+	applicationDigest := sha256.Sum256([]byte("ssh:"))
+	dataDigest := sha256.Sum256(data)
+	signed := ssh.Marshal(struct {
+		ApplicationDigest []byte `ssh:"rest"`
+		Flags             byte
+		Counter           uint32
+		MessageDigest     []byte `ssh:"rest"`
+	}{applicationDigest[:], s.flags, 1, dataDigest[:]})
+	return &ssh.Signature{
+		Format: ssh.KeyAlgoSKED25519,
+		Blob:   ed25519.Sign(s.key, signed),
+		Rest:   ssh.Marshal(SecurityKeyFields{Flags: s.flags, Counter: 1}),
+	}, nil
+}
+
+// Like ssh-keygen, accept security key signatures without user presence,
+// which keys enrolled with no-touch-required make.
+func TestSecurityKeysNeedNoUserPresence(t *testing.T) {
+	const data = "data\n"
+	if err := Verify(strings.NewReader(data), newSKSignature(t, data, 0x00, 1)); err != nil {
+		t.Errorf("Verify() error = %v, want nil", err)
+	}
+
+	cert := &ssh.Certificate{Key: newSigner(t).PublicKey(), CertType: ssh.UserCert,
+		ValidPrincipals: []string{"alice"}, ValidBefore: ssh.CertTimeInfinity}
+	if err := cert.SignCert(rand.Reader, newSKSigner(t, 0x00)); err != nil {
+		t.Fatal(err)
+	}
+	pk, err := ParsePublicKeyBlob(cert.Marshal())
+	if err != nil {
+		t.Fatalf("ParsePublicKeyBlob(certificate from a security key CA) error = %v", err)
+	}
+	if err := CertificateSignatureValid(pk); err != nil {
+		t.Errorf("CertificateSignatureValid() = %v, want nil", err)
+	}
+}

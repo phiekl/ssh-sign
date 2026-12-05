@@ -106,7 +106,7 @@ func (k *Certificate) Type() string {
 func (k *Certificate) Marshal() []byte { return bytes.Clone(k.blob) }
 
 func (k *Certificate) Verify(data []byte, sig *ssh.Signature) error {
-	return k.cert.Verify(data, sig)
+	return verifySignature(k.cert.Key, data, sig)
 }
 
 // encodedMLDSACertificate adapts a caller-owned certificate for encoding.
@@ -234,7 +234,7 @@ func certificateSignatureValid(pk ssh.PublicKey, cert *ssh.Certificate) error {
 		return fmt.Errorf("certificate signature is malformed")
 	}
 	signed := blob[:len(blob)-len(sigField)]
-	if err := cert.SignatureKey.Verify(signed, cert.Signature); err != nil {
+	if err := verifySignature(cert.SignatureKey, signed, cert.Signature); err != nil {
 		return fmt.Errorf("certificate signature is invalid: %w", boundedError(err))
 	}
 	return nil
