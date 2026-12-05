@@ -5,6 +5,8 @@
 package sshsig
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"net"
@@ -47,6 +49,79 @@ func AgentSigner(
 func agentSigner(
 	log *slog.Logger, conn net.Conn, a agent.Agent, pk ssh.PublicKey, timeout time.Duration,
 ) (ssh.Signer, error) {
+	signers, err := listAgentSigners(log, conn, a, timeout)
+	if err != nil {
+		return nil, err
+	}
+	return selectAgentSigner(log, signers, pk)
+}
+
+// AgentSignerByFingerprint finds the agent key with the SHA256 fingerprint
+// that ssh-add -l prints. It refuses a fingerprint that matches several keys,
+// such as a key and its certificate.
+func AgentSignerByFingerprint(
+	log *slog.Logger, conn net.Conn, a agent.Agent, fingerprint string,
+) (ssh.Signer, error) {
+	return agentSignerByFingerprint(log, conn, a, fingerprint, agentTimeout)
+}
+
+func agentSignerByFingerprint(
+	log *slog.Logger, conn net.Conn, a agent.Agent, fingerprint string, timeout time.Duration,
+) (ssh.Signer, error) {
+	if err := CheckFingerprint(fingerprint); err != nil {
+		return nil, err
+	}
+	signers, err := listAgentSigners(log, conn, a, timeout)
+	if err != nil {
+		return nil, err
+	}
+	var matches []ssh.PublicKey
+	for _, s := range signers {
+		if openSSHFingerprint(s.PublicKey()) == fingerprint {
+			matches = append(matches, s.PublicKey())
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return nil, fmt.Errorf("no key matched fingerprint %q", fingerprint)
+	case 1:
+		return selectAgentSigner(log, signers, encodable(matches[0]))
+	}
+	types := make([]string, len(matches))
+	for i, pk := range matches {
+		types[i] = pk.Type()
+	}
+	return nil, fmt.Errorf("fingerprint %q matches %d agent keys (%s), select one by its public key",
+		fingerprint, len(matches), strings.Join(types, ", "))
+}
+
+// CheckFingerprint requires a SHA256 fingerprint as ssh-keygen -l prints it.
+func CheckFingerprint(fingerprint string) error {
+	digest, ok := strings.CutPrefix(fingerprint, fingerprintPrefix)
+	// The length check refuses the line breaks that the decoder skips.
+	if _, err := base64.RawStdEncoding.Strict().DecodeString(digest); !ok || err != nil ||
+		len(digest) != base64.RawStdEncoding.EncodedLen(sha256.Size) {
+		return fmt.Errorf("invalid fingerprint %q, want %s followed by unpadded base64",
+			fingerprint, fingerprintPrefix)
+	}
+	return nil
+}
+
+const fingerprintPrefix = "SHA256:"
+
+// openSSHFingerprint returns the SHA256 fingerprint OpenSSH prints for pk. A
+// certificate has the fingerprint of its key.
+func openSSHFingerprint(pk ssh.PublicKey) string {
+	if cert, err := unwrapCertificate(pk); err == nil && cert != nil {
+		pk = cert.Key
+	}
+	return ssh.FingerprintSHA256(pk)
+}
+
+// listAgentSigners lists the agent's keys within timeout.
+func listAgentSigners(
+	log *slog.Logger, conn net.Conn, a agent.Agent, timeout time.Duration,
+) ([]ssh.Signer, error) {
 	var deadline time.Time
 	if conn != nil {
 		deadline = time.Now().Add(timeout)
@@ -77,7 +152,11 @@ func agentSigner(
 	if len(signers) == 0 {
 		return nil, fmt.Errorf("no keys found")
 	}
+	return signers, nil
+}
 
+// selectAgentSigner returns the listed signer for pk.
+func selectAgentSigner(log *slog.Logger, signers []ssh.Signer, pk ssh.PublicKey) (ssh.Signer, error) {
 	// OpenSSH agents may ignore RSA-SHA2 flags when asked to sign using a
 	// certificate key blob. Rebuild the certificate signer over the listed
 	// underlying RSA key so algorithm selection is sent for that plain key.

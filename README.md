@@ -91,6 +91,13 @@ Sign `data` with a key already available in your SSH agent. Use
 ssh-sign sign -k "$(cat key.pub)" -f data > data.sig
 ```
 
+You can also select the key by the SHA256 fingerprint that `ssh-add -l`
+prints.
+
+```sh
+ssh-sign sign -k SHA256:jbGv5AeriaVu/vlhEgyDw78A6WtqPFSC1cWK530zf9s -f data > data.sig
+```
+
 Inspect the signature or check it against a trusted copy of the public key.
 
 ```sh

@@ -43,9 +43,11 @@ Command options follow the command name.
 Sign data through the SSH agent at **SSH_AUTH_SOCK** and write an armored
 signature to stdout. The key reference identifies a key listed by
 **ssh-add -L**. It may be the base64 key blob alone, an OpenSSH public key
-line, or a configuration alias. To read a public key from a file, pass its
-contents with **-k "$(cat key.pub)"**. **ssh-sign** never reads private key
-files, so the key must be available through the agent.
+line, the SHA256 fingerprint printed by **ssh-add -l**, or a configuration
+alias. A certificate has the same fingerprint as its key, and a fingerprint
+that matches more than one agent key is refused. To read a public key from a
+file, pass its contents with **-k "$(cat key.pub)"**. **ssh-sign** never reads
+private key files, so the key must be available through the agent.
 
 Connecting to the agent and listing its keys each have a 30-second timeout.
 The signing request can wait indefinitely for hardware interaction such as a
@@ -95,7 +97,7 @@ integrity when the signer's identity is irrelevant. Revocation lists are not
 consulted.
 
 - **-k**, **--auth-key** *key*: Require the given public key. The same key
-  reference forms as **sign -k** are accepted. Use exactly one of **-k** and
+  reference forms as **sign -k** are accepted, except fingerprints. Use exactly one of **-k** and
   **-K**.
 - **-K**, **--no-auth-key**: Accept any key. A certificate is still checked
   for a valid CA signature, as described under
@@ -172,7 +174,7 @@ Optional configuration file. Use **SSH_SIGN_CONFIG_DIR** to change the
 directory. The file uses case-sensitive section and option names, unquoted
 values, and full-line comments starting with **#**. Empty lines are ignored.
 
-- **sign.key**: Default public key or alias for **sign**.
+- **sign.key**: Default public key, fingerprint or alias for **sign**.
 - **alias.***name*: Public key referenced by **sign.key**, **--sign-key** or
   **--auth-key**. Alias names may contain ASCII letters, digits and
   **. _ % + - @**.

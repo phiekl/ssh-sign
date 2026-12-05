@@ -1021,6 +1021,52 @@ func TestSignRejectsAKeyTheAgentDoesNotHold(t *testing.T) {
 	}
 }
 
+func TestSignSelectsAKeyByFingerprint(t *testing.T) {
+	key := startAgent(t)
+	pk, err := sshsig.ParsePublicKeyLine(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fingerprint := ssh.FingerprintSHA256(pk)
+	dir := t.TempDir()
+	dataPath := filepath.Join(dir, "data")
+	signature := filepath.Join(dir, "data.sig")
+	const data = "signed by fingerprint\n"
+	if err := os.WriteFile(dataPath, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSH_SIGN_CONFIG_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "config"), []byte("[sign]\nkey = "+fingerprint+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, args := range map[string][]string{
+		"flag":         {"sign", "-k", fingerprint},
+		"flag newline": {"sign", "-k", fingerprint + "\n"},
+		"config":       {"sign"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			armored, stderr, code := runWithInput(t, data, args...)
+			if code != 0 {
+				t.Fatalf("sign exit status = %d, want 0 (stderr: %s)", code, stderr)
+			}
+			if err := os.WriteFile(signature, []byte(armored), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, stderr, code := run(t, "check", "-f", dataPath, "-s", signature, "-k", key); code != 0 {
+				t.Fatalf("check exit status = %d, want 0 (stderr: %s)", code, stderr)
+			}
+		})
+	}
+
+	for _, malformed := range []string{"SHA256:abc", fingerprint[:20] + "\n" + fingerprint[20:]} {
+		_, stderr, code := run(t, "sign", "-k", malformed)
+		if code != 2 || !strings.Contains(stderr, "invalid signing key: invalid fingerprint") {
+			t.Errorf("sign -k %q exited %d, stderr = %q", malformed, code, stderr)
+		}
+	}
+}
+
 func TestLargeInputRoundTrip(t *testing.T) {
 	key := startAgent(t)
 	data := strings.Repeat("0123456789abcdef", 256*1024)

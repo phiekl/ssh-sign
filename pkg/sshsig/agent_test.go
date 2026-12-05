@@ -347,3 +347,93 @@ func TestAgentAcceptsNoLogger(t *testing.T) {
 		t.Fatal("AgentSigner() error = nil, want an empty-agent error")
 	}
 }
+
+func TestAgentSignerByFingerprint(t *testing.T) {
+	plain, plainKey, err := newEd25519Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, otherKey, err := newEd25519Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	certified, certifiedKey, err := newEd25519Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := &ssh.Certificate{Key: certified, CertType: ssh.UserCert, ValidBefore: ssh.CertTimeInfinity}
+	if err := cert.SignCert(rand.Reader, newSigner(t)); err != nil {
+		t.Fatal(err)
+	}
+	keyring := func(t *testing.T, keys ...agent.AddedKey) agent.Agent {
+		t.Helper()
+		k := agent.NewKeyring()
+		for _, key := range keys {
+			if err := k.Add(key); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return k
+	}
+
+	t.Run("plain key", func(t *testing.T) {
+		a := keyring(t, agent.AddedKey{PrivateKey: otherKey}, agent.AddedKey{PrivateKey: plainKey})
+		signer, err := AgentSignerByFingerprint(nil, nil, a, ssh.FingerprintSHA256(plain))
+		if err != nil || !PublicKeyEqual(signer.PublicKey(), plain) {
+			t.Fatalf("AgentSignerByFingerprint() = %v, %v, want the plain key", signer, err)
+		}
+	})
+
+	// OpenSSH gives a certificate the fingerprint of its key.
+	t.Run("certificate", func(t *testing.T) {
+		a := keyring(t, agent.AddedKey{PrivateKey: otherKey},
+			agent.AddedKey{PrivateKey: certifiedKey, Certificate: cert})
+		signer, err := AgentSignerByFingerprint(nil, nil, a, ssh.FingerprintSHA256(certified))
+		if err != nil || !PublicKeyEqual(signer.PublicKey(), cert) {
+			t.Fatalf("AgentSignerByFingerprint() = %v, %v, want the certificate", signer, err)
+		}
+	})
+
+	t.Run("key and certificate", func(t *testing.T) {
+		a := keyring(t, agent.AddedKey{PrivateKey: certifiedKey},
+			agent.AddedKey{PrivateKey: certifiedKey, Certificate: cert})
+		_, err := AgentSignerByFingerprint(nil, nil, a, ssh.FingerprintSHA256(certified))
+		const want = "matches 2 agent keys (ssh-ed25519, ssh-ed25519-cert-v01@openssh.com)"
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("AgentSignerByFingerprint() error = %v, want %q", err, want)
+		}
+	})
+
+	t.Run("unmatched", func(t *testing.T) {
+		a := keyring(t, agent.AddedKey{PrivateKey: plainKey})
+		_, err := AgentSignerByFingerprint(nil, nil, a, ssh.FingerprintSHA256(other))
+		if err == nil || !strings.Contains(err.Error(), "no key matched fingerprint") {
+			t.Fatalf("AgentSignerByFingerprint() error = %v, want an unmatched-key error", err)
+		}
+	})
+
+	t.Run("invalid", func(t *testing.T) {
+		a := keyring(t, agent.AddedKey{PrivateKey: plainKey})
+		fp := ssh.FingerprintSHA256(plain)
+		for _, invalid := range []string{
+			"SHA256:", "SHA256:abc", fp + "=", fp[:len(fp)-1], "sha256:" + fp[7:],
+			fp + "\n", " " + fp, fp[:20] + "\n" + fp[20:], fp[:20] + "\r" + fp[20:],
+			ssh.FingerprintLegacyMD5(plain), "MD5:" + ssh.FingerprintLegacyMD5(plain),
+		} {
+			if _, err := AgentSignerByFingerprint(nil, nil, a, invalid); err == nil ||
+				!strings.Contains(err.Error(), "invalid fingerprint") {
+				t.Errorf("AgentSignerByFingerprint(%q) error = %v, want an invalid fingerprint error", invalid, err)
+			}
+		}
+	})
+}
+
+func TestCheckFingerprint(t *testing.T) {
+	pk := newSigner(t).PublicKey()
+	if err := CheckFingerprint(ssh.FingerprintSHA256(pk)); err != nil {
+		t.Errorf("CheckFingerprint() error = %v", err)
+	}
+	if err := CheckFingerprint(PublicKeyString(pk)); err == nil {
+		t.Error("CheckFingerprint(public key) error = nil, want an error")
+	}
+}

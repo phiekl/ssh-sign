@@ -47,6 +47,12 @@ The output is an armored signature beginning with
 ssh-sign sign -k "$(awk '{print $2}' key.pub)" -f data > data.sig
 ```
 
+Or select the key by its SHA256 fingerprint, as `ssh-add -l` prints it.
+
+```sh
+ssh-sign sign -k "$(ssh-keygen -lf key.pub | awk '{print $2}')" -f data > data.sig
+```
+
 ## Inspect a signature
 
 Read the signature from stdin for text output, or use `-j` for JSON.

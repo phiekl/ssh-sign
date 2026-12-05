@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 
 	"golang.org/x/crypto/ssh"
 	"pxy.se/go/ssh-sign/internal/args"
@@ -39,15 +40,15 @@ func (c *SignCommand) Run(log *slog.Logger) (fmt.Stringer, []error) {
 	}
 
 	var pk ssh.PublicKey
-	var alias string
+	var fingerprint, alias string
 	switch {
 	case c.signKey != "":
-		pk, alias, err = resolveKeyReference(cfg, c.signKey)
+		pk, fingerprint, alias, err = resolveSignKey(cfg, c.signKey)
 		if err != nil {
 			return nil, []error{cli.MarkUsage(fmt.Errorf("invalid signing key: %w", err))}
 		}
 	case cfg.SignKey != "":
-		pk, alias, err = resolveKeyReference(cfg, cfg.SignKey)
+		pk, fingerprint, alias, err = resolveSignKey(cfg, cfg.SignKey)
 		if err != nil {
 			return nil, []error{fmt.Errorf("invalid sign.key in config file %q: %w", cfg.Path, err)}
 		}
@@ -86,7 +87,12 @@ func (c *SignCommand) Run(log *slog.Logger) (fmt.Stringer, []error) {
 		return nil, []error{err}
 	}
 
-	signer, err := sshsig.AgentSigner(log, conn, agent, pk)
+	var signer ssh.Signer
+	if fingerprint != "" {
+		signer, err = sshsig.AgentSignerByFingerprint(log, conn, agent, fingerprint)
+	} else {
+		signer, err = sshsig.AgentSigner(log, conn, agent, pk)
+	}
 	if err != nil {
 		return nil, []error{fmt.Errorf("agent: %w", err)}
 	}
@@ -97,6 +103,17 @@ func (c *SignCommand) Run(log *slog.Logger) (fmt.Stringer, []error) {
 		return nil, []error{err}
 	}
 	return res, nil
+}
+
+// resolveSignKey resolves ref like resolveKeyReference, but also accepts the
+// SHA256 fingerprint of an agent key. Like a key line, it may have
+// surrounding whitespace.
+func resolveSignKey(cfg *config.Config, ref string) (ssh.PublicKey, string, string, error) {
+	if fingerprint := strings.TrimSpace(ref); strings.HasPrefix(fingerprint, "SHA256:") {
+		return nil, fingerprint, "", sshsig.CheckFingerprint(fingerprint)
+	}
+	pk, alias, err := resolveKeyReference(cfg, ref)
+	return pk, "", alias, err
 }
 
 func (c *SignCommand) Flags(s *args.Set) {
@@ -117,7 +134,7 @@ func (c *SignCommand) Flags(s *args.Set) {
 	s.String(
 		&c.signKey,
 		"sign-key", "k", "",
-		"create signature using this pubkey reference or config alias",
+		"create signature using this pubkey reference, fingerprint or config alias",
 	)
 	s.DenyEmpty("sign-key")
 }

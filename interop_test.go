@@ -685,6 +685,65 @@ func signWithOpenSSHCertificate(
 	return fields[0] + " " + fields[1], signed + ".sig"
 }
 
+// sign -k accepts the fingerprints ssh-add -l prints. A key and its
+// certificate share one, which sign refuses as ambiguous.
+func TestSignByFingerprintMatchesSSHAdd(t *testing.T) {
+	keygen := requireProgram(t, "ssh-keygen")
+	sshAdd := requireProgram(t, "ssh-add")
+	startRealSSHAgent(t)
+	const data = "fingerprint selection test\n"
+	const principal = "alice@example.com"
+
+	fingerprintOf := func(t *testing.T, key string) string {
+		t.Helper()
+		fingerprint := strings.Fields(runProgram(t, "", keygen, "-lf", key+".pub"))[1]
+		if listed := strings.Count(runProgram(t, "", sshAdd, "-l"), " "+fingerprint+" "); listed == 0 {
+			t.Fatalf("ssh-add -l does not list %s", fingerprint)
+		}
+		return fingerprint
+	}
+
+	for _, keyType := range []string{"ed25519", "ecdsa", "rsa", "mldsa44-ed25519"} {
+		t.Run(keyType, func(t *testing.T) {
+			requireKeyType(t, keygen, keyType)
+			dir := t.TempDir()
+			key := filepath.Join(dir, "key")
+			keyLine := generateOpenSSHKey(t, keygen, keyType, key)
+			runProgram(t, "", sshAdd, "-q", key)
+			armored, stderr, code := runWithInput(t, data, "sign", "-k", fingerprintOf(t, key))
+			if code != 0 {
+				t.Fatalf("sign exited %d: %s", code, stderr)
+			}
+			signature := filepath.Join(dir, "data.sig")
+			allowed := filepath.Join(dir, "allowed_signers")
+			if err := os.WriteFile(signature, []byte(armored), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			writeAllowedSigner(t, allowed, principal, keyLine)
+			verifyWithOpenSSH(t, keygen, allowed, signature, "file", principal, data)
+		})
+	}
+
+	t.Run("key and certificate", func(t *testing.T) {
+		dir := t.TempDir()
+		key := filepath.Join(dir, "key")
+		ca := filepath.Join(dir, "ca")
+		generateOpenSSHKey(t, keygen, "ed25519", key)
+		generateOpenSSHKey(t, keygen, "ed25519", ca)
+		runProgram(t, "", keygen, "-q", "-s", ca, "-I", "cert", "-n", principal, key+".pub")
+		// ssh-add loads key-cert.pub with the key.
+		runProgram(t, "", sshAdd, "-q", key)
+		fingerprint := fingerprintOf(t, key)
+		if listed := strings.Count(runProgram(t, "", sshAdd, "-l"), " "+fingerprint+" "); listed != 2 {
+			t.Fatalf("ssh-add -l lists %s %d times, want 2", fingerprint, listed)
+		}
+		_, stderr, code := runWithInput(t, data, "sign", "-k", fingerprint)
+		if code == 0 || !strings.Contains(stderr, "matches 2 agent keys") {
+			t.Errorf("sign exited %d, stderr = %q, want an ambiguity error", code, stderr)
+		}
+	})
+}
+
 // OpenSSH releases up to 10.6 accept a CA signature with the legacy ssh-rsa
 // SHA-1 algorithm. Later ones refuse it when a cert-authority entry matches,
 // as ssh-sign does, but still accept the certificate elsewhere.
