@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"pxy.se/go/ssh-sign/internal/sshtest"
 	"pxy.se/go/ssh-sign/pkg/sshsig"
 )
 
@@ -52,7 +53,7 @@ func issueCert(
 		ValidAfter:      uint64(after.Unix()),
 		ValidBefore:     uint64(before.Unix()),
 	}
-	if err := cert.SignCert(rand.Reader, ca); err != nil {
+	if err := sshtest.SignCert(cert, ca); err != nil {
 		t.Fatalf("signing certificate: %v", err)
 	}
 	return cert

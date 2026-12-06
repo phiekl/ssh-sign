@@ -5,7 +5,6 @@
 package sshsig
 
 import (
-	"crypto/dsa"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
@@ -17,6 +16,7 @@ import (
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+	"pxy.se/go/ssh-sign/internal/sshtest"
 )
 
 // Vectors produced by OpenSSH 10.0p2:
@@ -910,17 +910,9 @@ func TestVerifyRejectsUnsupportedVersions(t *testing.T) {
 // newDSASigner returns an ephemeral DSA signer, an algorithm OpenSSH dropped.
 func newDSASigner(t *testing.T) ssh.Signer {
 	t.Helper()
-	var params dsa.Parameters
-	if err := dsa.GenerateParameters(&params, rand.Reader, dsa.L1024N160); err != nil {
-		t.Fatalf("generating DSA parameters: %v", err)
-	}
-	privateKey := &dsa.PrivateKey{PublicKey: dsa.PublicKey{Parameters: params}}
-	if err := dsa.GenerateKey(privateKey, rand.Reader); err != nil {
-		t.Fatalf("generating DSA key: %v", err)
-	}
-	signer, err := ssh.NewSignerFromKey(privateKey)
+	signer, err := sshtest.NewDSASigner()
 	if err != nil {
-		t.Fatalf("creating DSA signer: %v", err)
+		t.Fatalf("generating DSA key: %v", err)
 	}
 	return signer
 }
@@ -1186,7 +1178,7 @@ func TestSecurityKeysNeedNoUserPresence(t *testing.T) {
 
 	cert := &ssh.Certificate{Key: newSigner(t).PublicKey(), CertType: ssh.UserCert,
 		ValidPrincipals: []string{"alice"}, ValidBefore: ssh.CertTimeInfinity}
-	if err := cert.SignCert(rand.Reader, newSKSigner(t, 0x00)); err != nil {
+	if err := sshtest.SignCert(cert, newSKSigner(t, 0x00)); err != nil {
 		t.Fatal(err)
 	}
 	pk, err := ParsePublicKeyBlob(cert.Marshal())

@@ -181,6 +181,9 @@ func parseAnyPublicKeyBlob(in []byte) (ssh.PublicKey, error) {
 		if !isParsedKeyType(name.Name) {
 			return nil, &unknownKeyTypeError{name.Name}
 		}
+		if name.Name == ssh.InsecureKeyAlgoDSA {
+			return parseDSAKey(in)
+		}
 		if parse, ok := hybridKeyParsers[name.Name]; ok {
 			return parse(in)
 		}
@@ -194,7 +197,8 @@ func parseAnyPublicKeyBlob(in []byte) (ssh.PublicKey, error) {
 	}
 	pk, err := ssh.ParsePublicKey(in)
 	if err != nil && isCertificateType(name.Name) {
-		// The standard parser cannot parse an ML-DSA CA key inside a certificate.
+		// The standard parser cannot parse an ML-DSA or DSA CA key inside a
+		// certificate.
 		cert, certErr := parseCertificateWithMLDSA(in)
 		if certErr == nil {
 			return cert, nil

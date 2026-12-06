@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
+	"pxy.se/go/ssh-sign/internal/sshtest"
 )
 
 func newEd25519Key() (ssh.PublicKey, ed25519.PrivateKey, error) {
@@ -362,7 +363,7 @@ func TestAgentSignerByFingerprint(t *testing.T) {
 		t.Fatal(err)
 	}
 	cert := &ssh.Certificate{Key: certified, CertType: ssh.UserCert, ValidBefore: ssh.CertTimeInfinity}
-	if err := cert.SignCert(rand.Reader, newSigner(t)); err != nil {
+	if err := sshtest.SignCert(cert, newSigner(t)); err != nil {
 		t.Fatal(err)
 	}
 	keyring := func(t *testing.T, keys ...agent.AddedKey) agent.Agent {

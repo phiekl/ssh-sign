@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"pxy.se/go/ssh-sign/internal/sshtest"
 	"pxy.se/go/ssh-sign/pkg/sshsig"
 )
 
@@ -60,7 +61,7 @@ func signWithPrincipals(t *testing.T, validAfter, validBefore uint64, principals
 		ValidAfter:      validAfter,
 		ValidBefore:     validBefore,
 	}
-	if err := cert.SignCert(rand.Reader, ca); err != nil {
+	if err := sshtest.SignCert(cert, ca); err != nil {
 		t.Fatalf("signing certificate: %v", err)
 	}
 	certSigner, err := ssh.NewCertSigner(cert, signer)
@@ -239,7 +240,7 @@ func TestSignRejectsAnExpiredCertificate(t *testing.T) {
 		KeyId:       "test",
 		ValidBefore: uint64(time.Now().Unix() - day),
 	}
-	if err := cert.SignCert(rand.Reader, ca); err != nil {
+	if err := sshtest.SignCert(cert, ca); err != nil {
 		t.Fatalf("signing certificate: %v", err)
 	}
 	certSigner, err := ssh.NewCertSigner(cert, signer)

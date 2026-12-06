@@ -5,7 +5,6 @@
 package revokedkeys
 
 import (
-	"crypto/dsa"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -17,6 +16,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 	"pxy.se/go/ssh-sign/internal/helper"
+	"pxy.se/go/ssh-sign/internal/sshtest"
 )
 
 func newSigner(t *testing.T) ssh.Signer {
@@ -34,16 +34,9 @@ func newSigner(t *testing.T) ssh.Signer {
 
 func newDSASigner(t *testing.T) ssh.Signer {
 	t.Helper()
-	var key dsa.PrivateKey
-	if err := dsa.GenerateParameters(&key.Parameters, rand.Reader, dsa.L1024N160); err != nil {
-		t.Fatalf("generating DSA parameters: %v", err)
-	}
-	if err := dsa.GenerateKey(&key, rand.Reader); err != nil {
-		t.Fatalf("generating DSA key: %v", err)
-	}
-	signer, err := ssh.NewSignerFromKey(&key)
+	signer, err := sshtest.NewDSASigner()
 	if err != nil {
-		t.Fatalf("creating DSA signer: %v", err)
+		t.Fatalf("generating DSA key: %v", err)
 	}
 	return signer
 }
@@ -60,7 +53,7 @@ func issue(t *testing.T, ca ssh.Signer, pk ssh.PublicKey) *ssh.Certificate {
 		ValidPrincipals: []string{"alice@example.com"},
 		ValidBefore:     ssh.CertTimeInfinity,
 	}
-	if err := cert.SignCert(rand.Reader, ca); err != nil {
+	if err := sshtest.SignCert(cert, ca); err != nil {
 		t.Fatalf("signing certificate: %v", err)
 	}
 	return cert

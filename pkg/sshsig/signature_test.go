@@ -6,7 +6,6 @@ package sshsig
 
 import (
 	"bytes"
-	"crypto/dsa"
 	"crypto/ed25519"
 	"crypto/mldsa"
 	"crypto/rand"
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"pxy.se/go/ssh-sign/internal/sshtest"
 )
 
 // newSigner returns an ephemeral ed25519 signer.
@@ -75,7 +75,7 @@ func newRSACertificateSigner(t *testing.T) ssh.Signer {
 		KeyId:       "test",
 		ValidBefore: ssh.CertTimeInfinity,
 	}
-	if err := cert.SignCert(rand.Reader, ca); err != nil {
+	if err := sshtest.SignCert(cert, ca); err != nil {
 		t.Fatalf("signing certificate: %v", err)
 	}
 	certSigner, err := ssh.NewCertSigner(cert, signer)
@@ -115,19 +115,7 @@ func TestSignatureReadRejectsSHA1ForRSACertificate(t *testing.T) {
 }
 
 func TestSignatureReadRejectsDSA(t *testing.T) {
-	var params dsa.Parameters
-	if err := dsa.GenerateParameters(&params, rand.Reader, dsa.L1024N160); err != nil {
-		t.Fatalf("generating DSA parameters: %v", err)
-	}
-	privateKey := &dsa.PrivateKey{PublicKey: dsa.PublicKey{Parameters: params}}
-	if err := dsa.GenerateKey(privateKey, rand.Reader); err != nil {
-		t.Fatalf("generating DSA key: %v", err)
-	}
-	signer, err := ssh.NewSignerFromKey(privateKey)
-	if err != nil {
-		t.Fatalf("creating DSA signer: %v", err)
-	}
-
+	signer := newDSASigner(t)
 	// Bypass SignatureCreate, which rejects DSA.
 	sig, err := Sign(strings.NewReader("data\n"), signer, HashSHA512, "file")
 	if err != nil {
@@ -137,8 +125,9 @@ func TestSignatureReadRejectsDSA(t *testing.T) {
 		!strings.Contains(err.Error(), `unsupported signature algorithm "ssh-dss"`) {
 		t.Fatalf("SignatureRead() error = %v, want a rejected DSA signature", err)
 	}
-	if _, err := SignatureCreate(signer, "file", strings.NewReader("data\n")); err == nil {
-		t.Fatal("SignatureCreate() error = nil, want a rejected DSA signature")
+	if _, err := SignatureCreate(signer, "file", strings.NewReader("data\n")); err == nil ||
+		!strings.Contains(err.Error(), `unsupported signature algorithm "ssh-dss"`) {
+		t.Fatalf("SignatureCreate() error = %v, want a rejected DSA signature", err)
 	}
 }
 
@@ -434,7 +423,7 @@ func TestSignatureCreateRejectsAMalformedRSACertificate(t *testing.T) {
 		t.Fatal(err)
 	}
 	cert.Key = signer.PublicKey()
-	if err := cert.SignCert(rand.Reader, newSigner(t)); err != nil {
+	if err := sshtest.SignCert(cert, newSigner(t)); err != nil {
 		t.Fatal(err)
 	}
 	certSigner, err := ssh.NewCertSigner(cert, signer)
@@ -509,7 +498,7 @@ func TestSignatureRejectsSmallRSAKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	cert := &ssh.Certificate{Key: edSigner.PublicKey(), CertType: ssh.UserCert}
-	if err := cert.SignCert(rand.Reader, signer); err != nil {
+	if err := sshtest.SignCert(cert, signer); err != nil {
 		t.Fatal(err)
 	}
 	certSigner, err := ssh.NewCertSigner(cert, edSigner)
@@ -572,7 +561,7 @@ func TestSmallRSASubjectComesBeforeTheCA(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cert := &ssh.Certificate{Key: rsaPublicKeyOfSize(t, 768), CertType: ssh.UserCert,
 				ValidPrincipals: []string{"alice"}, ValidBefore: ssh.CertTimeInfinity}
-			if err := cert.SignCert(rand.Reader, ca); err != nil {
+			if err := sshtest.SignCert(cert, ca); err != nil {
 				t.Fatal(err)
 			}
 			_, err := ParsePublicKeyBlob(cert.Marshal())

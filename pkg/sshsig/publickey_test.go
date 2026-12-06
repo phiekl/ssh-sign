@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+	"pxy.se/go/ssh-sign/internal/sshtest"
 )
 
 // testKey is an ssh-ed25519 public key in authorized_keys format.
@@ -166,7 +167,7 @@ func TestNewPublicKeyInfoSecurityKeyApplication(t *testing.T) {
 		CertType:    ssh.UserCert,
 		ValidBefore: ssh.CertTimeInfinity,
 	}
-	if err := cert.SignCert(rand.Reader, newSigner(t)); err != nil {
+	if err := sshtest.SignCert(cert, newSigner(t)); err != nil {
 		t.Fatal(err)
 	}
 	if app := NewPublicKeyInfo(cert).Application; app == nil || *app != wire.Application {
@@ -254,7 +255,7 @@ func TestSecurityKeyApplicationUsesOpenSSHCString(t *testing.T) {
 				t.Fatal(err)
 			}
 			cert := &ssh.Certificate{Key: subject, CertType: ssh.UserCert, ValidBefore: ssh.CertTimeInfinity}
-			if err := cert.SignCert(rand.Reader, newSigner(t)); err != nil {
+			if err := sshtest.SignCert(cert, newSigner(t)); err != nil {
 				t.Fatal(err)
 			}
 			blob := cert.Marshal()
@@ -276,7 +277,7 @@ func TestParsePublicKeyBlobCopiesItsInput(t *testing.T) {
 	ca := newSigner(t)
 	cert := &ssh.Certificate{Key: signer.PublicKey(), CertType: ssh.UserCert,
 		ValidBefore: ssh.CertTimeInfinity}
-	if err := cert.SignCert(rand.Reader, ca); err != nil {
+	if err := sshtest.SignCert(cert, ca); err != nil {
 		t.Fatal(err)
 	}
 	sig, err := signer.Sign(rand.Reader, []byte("data"))

@@ -5,7 +5,9 @@
 package sshsig
 
 import (
+	"errors"
 	"fmt"
+	"math/big"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -65,6 +67,43 @@ func isParsedKeyType(keyType string) bool {
 		return true
 	}
 	return isSupportedKeyType(keyType)
+}
+
+// dsaKey is a DSA key, which x/crypto no longer reads. It never verifies.
+type dsaKey struct {
+	P, Q, G, Y *big.Int
+}
+
+// parseDSAKey checks a DSA key as x/crypto v0.47.0 did.
+func parseDSAKey(in []byte) (ssh.PublicKey, error) {
+	var wire struct {
+		Name       string
+		P, Q, G, Y *big.Int
+		Rest       []byte `ssh:"rest"`
+	}
+	if err := ssh.Unmarshal(in, &wire); err != nil {
+		return nil, err
+	}
+	if len(wire.Rest) != 0 {
+		return nil, errors.New("ssh: trailing junk in public key")
+	}
+	if size := wire.P.BitLen(); size != 1024 {
+		return nil, fmt.Errorf("ssh: unsupported DSA key size %d", size)
+	}
+	return &dsaKey{wire.P, wire.Q, wire.G, wire.Y}, nil
+}
+
+func (k *dsaKey) Type() string { return ssh.InsecureKeyAlgoDSA }
+
+func (k *dsaKey) Marshal() []byte {
+	return ssh.Marshal(struct {
+		Name       string
+		P, Q, G, Y *big.Int
+	}{ssh.InsecureKeyAlgoDSA, k.P, k.Q, k.G, k.Y})
+}
+
+func (k *dsaKey) Verify([]byte, *ssh.Signature) error {
+	return errors.New("ssh: DSA keys are not supported")
 }
 
 // CheckKeyType refuses a DSA key, which this package parses and OpenSSH no

@@ -13,7 +13,8 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// parseCertificateWithMLDSA handles certificates with an ML-DSA subject or CA.
+// parseCertificateWithMLDSA handles certificates with an ML-DSA subject or CA,
+// or a DSA CA.
 func parseCertificateWithMLDSA(blob []byte) (*Certificate, error) {
 	blob = bytes.Clone(blob)
 	var prefix struct {
@@ -48,7 +49,7 @@ func parseCertificateWithMLDSA(blob []byte) (*Certificate, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid certificate CA key: %w", err)
 	}
-	if !isHybridKeyType(key.Type()) && !isHybridKeyType(ca.Type()) {
+	if !isHybridKeyType(key.Type()) && !isHybridKeyType(ca.Type()) && ca.Type() != ssh.InsecureKeyAlgoDSA {
 		return nil, fmt.Errorf("certificate has no ML-DSA key")
 	}
 	var sig ssh.Signature

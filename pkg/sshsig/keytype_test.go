@@ -7,7 +7,6 @@ package sshsig
 import (
 	"bytes"
 	"crypto/mldsa"
-	"crypto/rand"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"pxy.se/go/ssh-sign/internal/sshtest"
 )
 
 // pureMLDSASigner signs with a pure ML-DSA key, which x/crypto reads and
@@ -84,7 +84,7 @@ func TestRefusesKeyTypesOpenSSHDoesNotRead(t *testing.T) {
 
 			cert := &ssh.Certificate{Key: newSigner(t).PublicKey(), CertType: ssh.UserCert,
 				ValidPrincipals: []string{"alice"}, ValidBefore: ssh.CertTimeInfinity}
-			if err := cert.SignCert(rand.Reader, signer); err != nil {
+			if err := sshtest.SignCert(cert, signer); err != nil {
 				t.Fatal(err)
 			}
 			wantCA := "invalid certificate CA key: " + want
@@ -94,6 +94,40 @@ func TestRefusesKeyTypesOpenSSHDoesNotRead(t *testing.T) {
 			wantCert := fmt.Sprintf("unsupported certificate signature algorithm %q", keyType)
 			if err := CertificateValidAt(cert, time.Now()); err == nil || err.Error() != wantCert {
 				t.Errorf("CertificateValidAt() error = %v, want %q", err, wantCert)
+			}
+		})
+	}
+}
+
+// x/crypto names certificates of pure ML-DSA keys under golang.org.
+func TestRefusesPureMLDSACertificates(t *testing.T) {
+	for _, params := range []mldsa.Parameters{mldsa.MLDSA44(), mldsa.MLDSA65(), mldsa.MLDSA87()} {
+		key, err := mldsa.GenerateKey(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer, err := ssh.NewSignerFromKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert := &ssh.Certificate{Key: signer.PublicKey(), CertType: ssh.UserCert,
+			ValidPrincipals: []string{"alice"}, ValidBefore: ssh.CertTimeInfinity}
+		if err := sshtest.SignCert(cert, newSigner(t)); err != nil {
+			t.Fatal(err)
+		}
+		t.Run(cert.Type(), func(t *testing.T) {
+			want := "ssh: unknown key algorithm: " + cert.Type()
+			if _, err := ParsePublicKeyLine(PublicKeyString(cert)); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("ParsePublicKeyLine() error = %v, want %q", err, want)
+			}
+			certSigner, err := ssh.NewCertSigner(cert, signer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantSig := fmt.Sprintf("unsupported signature algorithm %q", signer.PublicKey().Type())
+			if _, err := SignatureCreate(certSigner, "file", strings.NewReader("data\n")); err == nil ||
+				!strings.Contains(err.Error(), wantSig) {
+				t.Errorf("SignatureCreate() error = %v, want %q", err, wantSig)
 			}
 		})
 	}
@@ -115,7 +149,7 @@ func TestDSAKeysParseButDoNotVerify(t *testing.T) {
 	signer := newSigner(t)
 	cert := &ssh.Certificate{Key: signer.PublicKey(), CertType: ssh.UserCert,
 		ValidPrincipals: []string{"alice"}, ValidBefore: ssh.CertTimeInfinity}
-	if err := cert.SignCert(rand.Reader, dsaSigner); err != nil {
+	if err := sshtest.SignCert(cert, dsaSigner); err != nil {
 		t.Fatal(err)
 	}
 	sig, err := Sign(strings.NewReader(data), certificateTestSigner{signer, cert}, HashSHA512, "file")

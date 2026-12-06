@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"pxy.se/go/ssh-sign/internal/sshtest"
 	"pxy.se/go/ssh-sign/pkg/sshsig"
 )
 
@@ -1957,14 +1958,7 @@ func TestSmallRSAKeysMatchOpenSSH(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var dsaKey dsa.PrivateKey
-	if err := dsa.GenerateParameters(&dsaKey.Parameters, rand.Reader, dsa.L1024N160); err != nil {
-		t.Fatal(err)
-	}
-	if err := dsa.GenerateKey(&dsaKey, rand.Reader); err != nil {
-		t.Fatal(err)
-	}
-	dsaCA, err := ssh.NewSignerFromKey(&dsaKey)
+	dsaCA, err := sshtest.NewDSASigner()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
+	"pxy.se/go/ssh-sign/internal/sshtest"
 )
 
 // testCertificate creates a certificate with Unix-second validity bounds.
@@ -49,7 +50,7 @@ func testCertificate(t *testing.T, certType uint32, validAfter, validBefore uint
 		ValidAfter:  validAfter,
 		ValidBefore: validBefore,
 	}
-	if err := cert.SignCert(rand.Reader, ca); err != nil {
+	if err := sshtest.SignCert(cert, ca); err != nil {
 		t.Fatalf("signing certificate: %v", err)
 	}
 	return cert
@@ -135,7 +136,7 @@ func TestCertificateValidAtRejectsUnsignedCertificate(t *testing.T) {
 
 func TestCertificateRejectsDSACASignatures(t *testing.T) {
 	cert := testCertificate(t, ssh.UserCert, 0, ssh.CertTimeInfinity)
-	if err := cert.SignCert(rand.Reader, newDSASigner(t)); err != nil {
+	if err := sshtest.SignCert(cert, newDSASigner(t)); err != nil {
 		t.Fatalf("signing certificate: %v", err)
 	}
 	const want = `unsupported certificate signature algorithm "ssh-dss"`
@@ -164,7 +165,7 @@ func TestCertificateParsesSHA1RSACASignatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	cert := testCertificate(t, ssh.UserCert, 0, ssh.CertTimeInfinity)
-	if err := cert.SignCert(rand.Reader, signer); err != nil {
+	if err := sshtest.SignCert(cert, signer); err != nil {
 		t.Fatalf("signing certificate: %v", err)
 	}
 	if cert.Signature.Format != ssh.KeyAlgoRSA {
@@ -305,7 +306,7 @@ func reencodeCertificate(t *testing.T, subject ssh.PublicKey, resign bool) []byt
 		ValidBefore:     ssh.CertTimeInfinity,
 		Permissions:     ssh.Permissions{Extensions: map[string]string{"permit-pty": ""}},
 	}
-	if err := cert.SignCert(rand.Reader, ca); err != nil {
+	if err := sshtest.SignCert(cert, ca); err != nil {
 		t.Fatalf("signing certificate: %v", err)
 	}
 
@@ -470,7 +471,7 @@ func TestParsePublicKeyRejectsCertificatesOpenSSHCannotParse(t *testing.T) {
 				cert := testCertificate(t, ssh.UserCert, 0, ssh.CertTimeInfinity)
 				cert.KeyId = tt.keyID
 				cert.ValidPrincipals = tt.principals
-				if err := cert.SignCert(rand.Reader, ca); err != nil {
+				if err := sshtest.SignCert(cert, ca); err != nil {
 					t.Fatalf("signing certificate: %v", err)
 				}
 				pk, err := ParsePublicKey(base64.StdEncoding.EncodeToString(cert.Marshal()))
@@ -594,7 +595,7 @@ func TestCertificateValidAtChecksConcreteCertificateStrings(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			cert := testCertificate(t, ssh.UserCert, 0, ssh.CertTimeInfinity)
 			change(cert)
-			if err := cert.SignCert(rand.Reader, newSigner(t)); err != nil {
+			if err := sshtest.SignCert(cert, newSigner(t)); err != nil {
 				t.Fatal(err)
 			}
 			if err := CertificateValidAt(cert, time.Now()); err == nil {
@@ -669,7 +670,7 @@ func TestValidateStructureDoesNotReparseCertificates(t *testing.T) {
 	for i := range 256 {
 		cert.ValidPrincipals = append(cert.ValidPrincipals, fmt.Sprintf("user%d@example.com", i))
 	}
-	if err := cert.SignCert(rand.Reader, newSigner(t)); err != nil {
+	if err := sshtest.SignCert(cert, newSigner(t)); err != nil {
 		t.Fatal(err)
 	}
 	certSigner, err := ssh.NewCertSigner(cert, signer)
