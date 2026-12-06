@@ -27,13 +27,14 @@ var supportedKeyTypes = map[string]bool{
 }
 
 var supportedCertificateTypes = map[string]bool{
-	ssh.CertAlgoRSAv01:        true,
-	ssh.CertAlgoECDSA256v01:   true,
-	ssh.CertAlgoECDSA384v01:   true,
-	ssh.CertAlgoECDSA521v01:   true,
-	ssh.CertAlgoSKECDSA256v01: true,
-	ssh.CertAlgoED25519v01:    true,
-	ssh.CertAlgoSKED25519v01:  true,
+	ssh.CertAlgoRSAv01:         true,
+	ssh.CertAlgoECDSA256v01:    true,
+	ssh.CertAlgoECDSA384v01:    true,
+	ssh.CertAlgoECDSA521v01:    true,
+	ssh.CertAlgoSKECDSA256v01:  true,
+	ssh.CertAlgoED25519v01:     true,
+	ssh.CertAlgoSKED25519v01:   true,
+	ssh.CertAlgoMLDSA44Ed25519: true,
 }
 
 // keyTypeLabels are the further names OpenSSH's key table gives RSA and

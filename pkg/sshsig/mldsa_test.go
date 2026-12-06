@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"crypto/sha512"
 	"encoding/base64"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -85,7 +86,7 @@ func TestMLDSA44Ed25519RejectsMalformedKeys(t *testing.T) {
 func TestMLDSA44Ed25519RequiresBothSignatures(t *testing.T) {
 	for name, offset := range map[string]int{
 		"ml-dsa":  0,
-		"ed25519": mldsa44SignatureSize,
+		"ed25519": mldsa.MLDSA44SignatureSize,
 	} {
 		t.Run(name, func(t *testing.T) {
 			sig := goldenMLDSA44Ed25519(t)
@@ -143,6 +144,9 @@ func TestMLDSA44Ed25519SignatureInfo(t *testing.T) {
 			info, KeyAlgoMLDSA44Ed25519)
 	}
 }
+
+// mldsa44Ed25519Label is the composite label of ssh-mldsa44-ed25519.
+const mldsa44Ed25519Label = "COMPSIG-MLDSA44-Ed25519-SHA512"
 
 // mldsa44Ed25519Signer signs like OpenSSH, offering its key the way an agent
 // listing does.
@@ -271,11 +275,30 @@ func issueMLDSACertificate(t *testing.T, signer ssh.Signer, principals ...string
 	return cert
 }
 
+// This package's certificate parser keeps opaque extension data, which
+// x/crypto refuses.
 func TestMLDSACertificateAcceptsOpaqueExtension(t *testing.T) {
+	tests := map[string]struct{ subject, ca ssh.Signer }{
+		"ssh-mldsa87-p384 CA":    {newSigner(t), newMLDSA87P384Signer(t)},
+		"ssh-mldsa44-ed25519 CA": {newSigner(t), newMLDSA44Ed25519Signer(t)},
+		"ssh-mldsa44-ed25519":    {newMLDSA44Ed25519Signer(t), newSigner(t)},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			testOpaqueExtension(t, tt.subject.PublicKey(), tt.ca)
+		})
+	}
+}
+
+func testOpaqueExtension(t *testing.T, subject ssh.PublicKey, ca ssh.Signer) {
+	t.Helper()
+	subject, err := verifiablePublicKey(subject)
+	if err != nil {
+		t.Fatal(err)
+	}
 	const name = "binary@example.test"
-	ca := newMLDSA44Ed25519Signer(t)
 	cert := &ssh.Certificate{
-		Key: newSigner(t).PublicKey(), CertType: ssh.UserCert,
+		Key: subject, CertType: ssh.UserCert,
 		ValidBefore: ssh.CertTimeInfinity, SignatureKey: ca.PublicKey(),
 		Permissions: ssh.Permissions{Extensions: map[string]string{name: ""}},
 	}
@@ -341,5 +364,37 @@ func TestVerifyRejectsAMalformedConcreteMLDSACertificate(t *testing.T) {
 		if err := verify(strings.NewReader(goldenData), sig); err == nil || !strings.Contains(err.Error(), "NUL byte") {
 			t.Errorf("%s() error = %v, want a NUL byte error", name, err)
 		}
+	}
+}
+
+// opaqueKey has an encoding but cannot verify, as with some agent keys.
+type opaqueKey struct{ wrappedKey }
+
+func (opaqueKey) Verify([]byte, *ssh.Signature) error { return errors.New("cannot verify") }
+
+// Signing must use the parsed key, which verifies and refuses malformed keys.
+func TestMLDSA44Ed25519SignerKeyIsParsed(t *testing.T) {
+	signer := newMLDSA44Ed25519Signer(t)
+	blob := signer.PublicKey().Marshal()
+	opaque := certificateTestSigner{signer, opaqueKey{wrappedKey{KeyAlgoMLDSA44Ed25519, blob}}}
+	sig, err := SignatureCreate(opaque, "file", strings.NewReader(goldenData))
+	if err != nil {
+		t.Fatalf("SignatureCreate() error = %v", err)
+	}
+	if err := SignatureVerify(strings.NewReader(goldenData), sig); err != nil {
+		t.Errorf("SignatureVerify() error = %v, want nil", err)
+	}
+
+	var wire struct {
+		Name string
+		Key  []byte
+	}
+	if err := ssh.Unmarshal(blob, &wire); err != nil {
+		t.Fatal(err)
+	}
+	wire.Key = wire.Key[:len(wire.Key)-1]
+	truncated := certificateTestSigner{signer, wrappedKey{KeyAlgoMLDSA44Ed25519, ssh.Marshal(wire)}}
+	if _, err := SignatureCreate(truncated, "file", strings.NewReader(goldenData)); err == nil {
+		t.Error("SignatureCreate(truncated key) succeeded, want an error")
 	}
 }

@@ -49,7 +49,7 @@ func parseCertificateWithMLDSA(blob []byte) (*Certificate, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid certificate CA key: %w", err)
 	}
-	if !isHybridKeyType(key.Type()) && !isHybridKeyType(ca.Type()) && ca.Type() != ssh.InsecureKeyAlgoDSA {
+	if !isMLDSAKeyType(key.Type()) && !isMLDSAKeyType(ca.Type()) && ca.Type() != ssh.InsecureKeyAlgoDSA {
 		return nil, fmt.Errorf("certificate has no ML-DSA key")
 	}
 	var sig ssh.Signature
@@ -112,6 +112,8 @@ func parseCertificateSubject(algorithm string, fields []byte) (ssh.PublicKey, []
 		keyType, fieldCount = ssh.KeyAlgoSKED25519, 2
 	case ssh.CertAlgoSKECDSA256v01:
 		keyType, fieldCount = ssh.KeyAlgoSKECDSA256, 3
+	case ssh.CertAlgoMLDSA44Ed25519:
+		keyType, fieldCount = ssh.KeyAlgoMLDSA44Ed25519, 1
 	default:
 		hybrid, ok := hybridCertKeyType(algorithm)
 		if !ok {
@@ -135,6 +137,17 @@ func parseCertificateSubject(algorithm string, fields []byte) (ssh.PublicKey, []
 		Fields    []byte `ssh:"rest"`
 	}{keyType, fields[:len(fields)-len(rest)]}))
 	return key, rest, err
+}
+
+// isMLDSAKeyType includes ssh-mldsa44-ed25519, whose certificates x/crypto
+// refuses with opaque extension data.
+func isMLDSAKeyType(keyType string) bool {
+	return keyType == KeyAlgoMLDSA44Ed25519 || isHybridKeyType(keyType)
+}
+
+func isMLDSACertificateType(certType string) bool {
+	keyType, ok := strings.CutSuffix(certType, hybridCertSuffix)
+	return ok && isMLDSAKeyType(keyType)
 }
 
 func parseCertificateCA(blob []byte) (ssh.PublicKey, error) {

@@ -12,6 +12,12 @@ and `golang.org/x/crypto/ssh`. The [interoperability tests](../interop_test.go)
 sign and verify in both directions with `ssh-keygen` and compare allowed
 signers behavior.
 
+Like `ssh-keygen -Y verify`, `ssh-sign` accepts valid FIDO signatures with the
+user-presence flag clear. This includes signatures made with keys configured
+with `no-touch-required`. `pkg/sshsig` handles FIDO verification because
+`golang.org/x/crypto/ssh` requires user presence by default when verifying
+directly through `ssh.PublicKey.Verify`.
+
 ## Differences from ssh-keygen
 
 Allowed signers files are parsed more strictly, as listed in
@@ -77,10 +83,13 @@ CAs. The `ssh-mldsa87-p384` cases run only when `ssh-keygen` can generate
 those keys. The test allows `ssh-keygen -Y verify` to reject certificates
 issued by an `ssh-mldsa87-p384` CA under OpenSSH's `cert-authority` policy.
 
-The `ssh-mldsa44-ed25519` implementation uses `crypto/mldsa` and
-`crypto/ed25519`, following [OpenSSH's implementation](https://github.com/openssh/openssh-portable/blob/V_10_6_P2/ssh-mldsa-eddsa.c),
-the [SSH composite signature draft](https://datatracker.ietf.org/doc/html/draft-miller-sshm-mldsa44-ed25519-composite-sigs-00)
-and the [LAMPS composite signature draft](https://datatracker.ietf.org/doc/html/draft-ietf-lamps-pq-composite-sigs-18).
+`ssh-sign` uses `golang.org/x/crypto/ssh` to parse `ssh-mldsa44-ed25519` public
+keys and verify their signatures. `pkg/sshsig` parses certificates with that
+subject key type. For certificates with conventional subject keys signed by an
+`ssh-mldsa44-ed25519` CA, it tries `x/crypto` first and uses its own parser if
+that fails. The local parser accepts opaque extension data, as `ssh-keygen`
+does. `ssh-sign` rejects the pure ML-DSA key types that `x/crypto` supports,
+matching OpenSSH.
 
 The `ssh-mldsa87-p384` implementation uses `crypto/mldsa` and
 `crypto/ecdsa` with SHA-384, following [OpenSSH's implementation](https://github.com/openssh/openssh-portable/blob/master/ssh-mldsa-ecdsa.c)

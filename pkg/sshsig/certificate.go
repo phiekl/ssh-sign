@@ -22,7 +22,7 @@ const certificateSuffix = "-cert-v01@openssh.com"
 
 func isCertificateType(keyType string) bool {
 	_, hybrid := hybridCertKeyType(keyType)
-	return hybrid || strings.HasSuffix(keyType, certificateSuffix)
+	return hybrid || keyType == ssh.CertAlgoMLDSA44Ed25519 || strings.HasSuffix(keyType, certificateSuffix)
 }
 
 // CertificateValidAt requires a user certificate with a valid CA signature,
