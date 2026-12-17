@@ -6,6 +6,7 @@ package args
 
 import (
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -62,6 +63,22 @@ func TestParseValues(t *testing.T) {
 				t.Errorf("Parse(%q) = %+v, want %+v", tt.argv, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestStrings(t *testing.T) {
+	var paths []string
+	s := NewSet("prog")
+	s.Strings(&paths, "file", "f", "read files")
+	s.DenyEmpty("file")
+	if err := s.Parse([]string{"-fa", "--file=b,c", "-f", "d"}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(paths, []string{"a", "b,c", "d"}) {
+		t.Errorf("paths = %q, want a, b,c and d in order", paths)
+	}
+	if err := s.Parse([]string{"--file=", "-f", "last"}); err == nil || err.Error() != "flag/argument is empty: file" {
+		t.Errorf("Parse() error = %v, want an empty file argument error", err)
 	}
 }
 

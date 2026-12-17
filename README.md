@@ -73,11 +73,12 @@ give public keys aliases in that file and use those names with `sign -k` or
 
 By default, all non-hidden `*.conf` files in `~/.ssh/sign/signers/` are loaded
 in lexical order, as if they were concatenated into a single allowed signers
-file. Use `-a` to read a specific file instead.
+file. Use `-a` to read a specific file instead, and repeat it to read several
+files in order.
 
 `verify` rejects signers whose key or CA is listed in a revocation list in
-`~/.ssh/sign/revoked/`, either a text list or an OpenSSH KRL. Use `-r` to add
-another list.
+`~/.ssh/sign/revoked/`, either a text list or an OpenSSH KRL. Repeat `-r`
+to add more lists by path.
 
 ### Landlock sandbox
 

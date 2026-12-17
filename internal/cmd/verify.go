@@ -18,11 +18,11 @@ import (
 type VerifyCommand struct {
 	commandOpts flow.VerifyOpts
 
-	allowedSignersFile string
-	revokedKeysFile    string
-	signatureFile      string
-	timestamp          string
-	verifyFile         string
+	allowedSignersFiles []string
+	revokedKeysFiles    []string
+	signatureFile       string
+	timestamp           string
+	verifyFile          string
 }
 
 func (c *VerifyCommand) Run(log *slog.Logger) (fmt.Stringer, []error) {
@@ -38,35 +38,15 @@ func (c *VerifyCommand) Run(log *slog.Logger) (fmt.Stringer, []error) {
 		c.commandOpts.Timestamp = ts
 	}
 
-	if c.allowedSignersFile == "" {
-		paths, err := defaultSignersFiles(log)
-		if err != nil {
-			return nil, []error{err}
-		}
-		c.commandOpts.AllowedSignersFiles, err = readConfigFiles(log, signersKind, paths, maxPolicyFilesSize)
-		if err != nil {
-			return nil, []error{err}
-		}
-	} else {
-		files, err := readExplicitFile(log, signersKind, c.allowedSignersFile)
-		if err != nil {
-			return nil, []error{err}
-		}
-		c.commandOpts.AllowedSignersFiles = files
-	}
-
-	revoked, err := defaultRevokedFiles(log)
+	var err error
+	c.commandOpts.AllowedSignersFiles, err = readSigners(log, c.allowedSignersFiles)
 	if err != nil {
 		return nil, []error{err}
 	}
-	if c.revokedKeysFile != "" {
-		files, err := readExplicitFile(log, revokedKind, c.revokedKeysFile)
-		if err != nil {
-			return nil, []error{err}
-		}
-		revoked = append(revoked, files...)
+	c.commandOpts.RevokedKeysFiles, err = readRevocations(log, c.revokedKeysFiles)
+	if err != nil {
+		return nil, []error{err}
 	}
-	c.commandOpts.RevokedKeysFiles = revoked
 
 	c.signatureFile = signatureFileOrDefault(c.signatureFile, c.verifyFile)
 	if c.signatureFile == "" {
@@ -104,17 +84,17 @@ func (c *VerifyCommand) Run(log *slog.Logger) (fmt.Stringer, []error) {
 }
 
 func (c *VerifyCommand) Flags(s *args.Set) {
-	s.String(
-		&c.allowedSignersFile,
-		"allowed-signers-file", "a", "",
-		"read allowed signers, with options, from file",
+	s.Strings(
+		&c.allowedSignersFiles,
+		"allowed-signers-file", "a",
+		"read allowed signers, with options, from file (repeatable)",
 	)
 	s.DenyEmpty("allowed-signers-file")
 
-	s.String(
-		&c.revokedKeysFile,
-		"revoked-keys-file", "r", "",
-		"add revocations from a text list or OpenSSH KRL",
+	s.Strings(
+		&c.revokedKeysFiles,
+		"revoked-keys-file", "r",
+		"add revocations from a text list or OpenSSH KRL (repeatable)",
 	)
 	s.DenyEmpty("revoked-keys-file")
 

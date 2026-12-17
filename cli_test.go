@@ -1848,6 +1848,54 @@ func TestVerifyReportsMatchedSignersFileEntry(t *testing.T) {
 	}
 }
 
+func TestVerifySelectedSigners(t *testing.T) {
+	f := newFixture(t, "file")
+	entry := f.principal + " " + f.keyLine() + "\n"
+	signers := writeSigners(t, map[string]string{
+		"work.conf":  entry,
+		"other.conf": f.principal + " " + otherKeyLine,
+	})
+	work := filepath.Join(signers, "work.conf")
+	other := filepath.Join(signers, "other.conf")
+	for _, tt := range []struct {
+		first, second, want string
+	}{
+		{work, f.allowed, work},
+		{f.allowed, work, f.allowed},
+		{other, work, work},
+		{f.allowed, other, f.allowed},
+	} {
+		out, stderr, code := run(t, "verify", "-f", f.data, "-s", f.signature, "-n", "file",
+			"-a", tt.first, "--allowed-signers-file="+tt.second)
+		if code != 0 || !strings.HasSuffix(out, " entry          = "+tt.want+":1\n") {
+			t.Errorf("%q then %q: code=%d stdout=%q stderr=%q, want %q", tt.first, tt.second, code, out, stderr, tt.want)
+		}
+	}
+
+	// Selecting a subset must not include a matching entry from another file.
+	args := []string{"verify", "-f", f.data, "-s", f.signature, "-n", "file", "-a", other}
+	if _, _, code := run(t, args...); code != 1 {
+		t.Errorf("verify with only %q exited %d, want 1", other, code)
+	}
+}
+
+func TestVerifyRepeatedRevocations(t *testing.T) {
+	f := newFixture(t, "file")
+	t.Chdir(f.dir)
+	for path, key := range map[string]string{"@revoked": f.keyLine(), "other": otherKeyLine} {
+		if err := os.WriteFile(path, []byte(key+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, paths := range [][]string{{"@revoked", "other"}, {"other", "@revoked"}} {
+		_, stderr, code := run(t, "verify", "-f", f.data, "-s", f.signature, "-n", "file",
+			"-a", f.allowed, "-r", paths[0], "--revoked-keys-file", paths[1])
+		if code != 1 || !strings.Contains(stderr, `signer public key is revoked: file="@revoked"`) {
+			t.Errorf("verify with %q exited %d: %s, want revocation from @revoked", paths, code, stderr)
+		}
+	}
+}
+
 func TestVerifyWithoutAllowedSigners(t *testing.T) {
 	f := newFixture(t, "file")
 	args := []string{"verify", "-f", f.data, "-s", f.signature, "-n", "file"}

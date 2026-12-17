@@ -66,9 +66,11 @@ func resolveKeyReference(cfg *config.Config, ref string) (ssh.PublicKey, string,
 	return pk, ref, nil
 }
 
-// defaultSignersFiles returns the files that stand in for a missing
-// --allowed-signers-file.
-func defaultSignersFiles(log *slog.Logger) ([]string, error) {
+// readSigners reads -a arguments in order, or all configured signers if omitted.
+func readSigners(log *slog.Logger, files []string) ([]flow.NamedBytes, error) {
+	if len(files) > 0 {
+		return readExplicitFiles(log, signersKind, files)
+	}
 	dir, err := config.Dir()
 	if err != nil {
 		cli.Debug(log, cli.LevelDebug2, "config: no directory", "error", err)
@@ -86,7 +88,20 @@ func defaultSignersFiles(log *slog.Logger) ([]string, error) {
 			"missing allowed signers: use -a or add *.conf files to %q", signers,
 		))
 	}
-	return paths, nil
+	return readConfigFiles(log, signersKind, paths, maxPolicyFilesSize)
+}
+
+// readRevocations always applies configured revocations before explicit lists.
+func readRevocations(log *slog.Logger, paths []string) ([]flow.NamedBytes, error) {
+	revoked, err := defaultRevokedFiles(log)
+	if err != nil || len(paths) == 0 {
+		return revoked, err
+	}
+	extra, err := readExplicitFiles(log, revokedKind, paths)
+	if err != nil {
+		return nil, err
+	}
+	return append(revoked, extra...), nil
 }
 
 // defaultRevokedFiles returns the configured revocation lists.
@@ -109,7 +124,7 @@ func defaultRevokedFiles(log *slog.Logger) ([]flow.NamedBytes, error) {
 }
 
 // maxPolicyFilesSize bounds the policy files held in memory until parsing,
-// for the config directory and each of -a and -r.
+// separately for allowed signers, configured revocations and explicit revocations.
 const maxPolicyFilesSize = 64 << 20
 
 // fileKind names a kind of config file in messages.
@@ -130,10 +145,12 @@ func readConfigFiles(
 	return readFiles(log, kind, paths, limit, true)
 }
 
-// readExplicitFile reads a file named on the command line. Like ssh-keygen,
-// it does not check who can write to the file.
-func readExplicitFile(log *slog.Logger, kind fileKind, path string) ([]flow.NamedBytes, error) {
-	return readFiles(log, kind, []string{path}, maxPolicyFilesSize, false)
+// readExplicitFiles reads files named on the command line. Like ssh-keygen,
+// it does not check who can write to them.
+func readExplicitFiles(
+	log *slog.Logger, kind fileKind, paths []string,
+) ([]flow.NamedBytes, error) {
+	return readFiles(log, kind, paths, maxPolicyFilesSize, false)
 }
 
 func readFiles(

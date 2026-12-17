@@ -70,13 +70,14 @@ entry with a **namespaces=** restriction is required. Restricted entries take
 precedence over unrestricted entries in this mode. **-N** skips both
 namespace checks. Key, principal and time checks still apply.
 
-- **-a**, **--allowed-signers-file** *file*: Read allowed signers from *file*,
-  of up to 64 MiB. Defaults to the files in the signers directory described
-  under [FILES](#files).
-- **-r**, **--revoked-keys-file** *file*: Also apply the revocations in
-  *file*, a text list or an OpenSSH KRL in format version 1, of up to 64 MiB.
-  This adds to the configured revocation lists described under
+- **-a**, **--allowed-signers-file** *file*: Read allowed signers from *file*.
+  Repeat **-a** to read only the given files in argument order, up to 64 MiB in
+  total. Omitting **-a** selects all configured signer files. See
   [FILES](#files).
+- **-r**, **--revoked-keys-file** *file*: Apply an additional text list or
+  OpenSSH KRL in format version 1. Repeat **-r** to add files by path in
+  argument order, up to 64 MiB in total. The configured revocation lists
+  described under [FILES](#files) always apply first.
 - **-n**, **--namespace** *name*: Require this namespace. Incompatible with
   **-N**.
 - **-N**, **--no-namespace**: Skip namespace checks.
@@ -201,7 +202,7 @@ combined limit of 64 MiB. The format is described in
 Revocation lists for **verify**, read even when **-a** or **-r** is given.
 Non-hidden regular **\*.conf** text lists and **\*.krl** OpenSSH KRLs in
 format version 1 are read in lexical order, with a combined limit of 64 MiB.
-A file given with **-r** is checked after them.
+Files given with **-r** are checked after them.
 
 A text list has one public key per line, in the form *type base64*
 [*comment*], as read by **ssh-keygen -Y verify -r**. Blank lines and lines

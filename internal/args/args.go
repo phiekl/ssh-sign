@@ -33,6 +33,7 @@ type flag struct {
 	def         string
 	kind        kind
 	str         *string
+	values      *[]string
 	boolean     *bool
 	count       *int
 	changed     bool
@@ -64,6 +65,12 @@ func NewSet(name string) *Set {
 func (s *Set) String(p *string, long, short, def, usage string) {
 	*p = def
 	s.add(&flag{long: long, short: short, usage: usage, def: def, kind: kindString, str: p})
+}
+
+// Strings collects every occurrence of a string flag in argument order.
+func (s *Set) Strings(p *[]string, long, short, usage string) {
+	*p = nil
+	s.add(&flag{long: long, short: short, usage: usage, kind: kindString, values: p})
 }
 
 // Bool registers a flag that is set to true when given.
@@ -273,12 +280,24 @@ func (f *flag) set(value string) {
 	f.changed = true
 	switch f.kind {
 	case kindString:
-		*f.str = value
+		if f.values != nil {
+			*f.values = append(*f.values, value)
+		} else {
+			*f.str = value
+		}
 	case kindBool:
 		*f.boolean = true
 	case kindCount:
 		*f.count++
 	}
+}
+
+// hasEmptyValue checks every value retained by a string flag.
+func (f *flag) hasEmptyValue() bool {
+	if f.values != nil {
+		return slices.Contains(*f.values, "")
+	}
+	return f.changed && *f.str == ""
 }
 
 func (s *Set) validate() error {
@@ -311,7 +330,7 @@ func (s *Set) validate() error {
 
 	var empty []string
 	for _, name := range s.denyEmpty {
-		if f := s.lookup(name); f.changed && *f.str == "" {
+		if s.lookup(name).hasEmptyValue() {
 			empty = append(empty, name)
 		}
 	}
