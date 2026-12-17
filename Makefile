@@ -18,7 +18,7 @@ GOTAGS := $(if $(TAGS),-tags $(TAGS))
 
 .PHONY: all build man sbom test fuzz vet clean
 
-all: test vet build
+all: vet build
 
 # Pass the version through the environment, so the shell does not parse it.
 build: export SSH_SIGN_VERSION = $(VERSION)
