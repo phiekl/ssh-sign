@@ -87,7 +87,7 @@ func (c *VerifyCommand) Flags(s *args.Set) {
 	s.Strings(
 		&c.allowedSignersFiles,
 		"allowed-signers-file", "a",
-		"read allowed signers, with options, from file (repeatable)",
+		"read allowed signers from a file or @name (repeatable)",
 	)
 	s.DenyEmpty("allowed-signers-file")
 

@@ -191,6 +191,20 @@ func SignersFiles(dir string) ([]string, error) {
 	return listFiles(dir, SignersDirName, "signers", ".conf")
 }
 
+// NamedSignersFile checks just the requested file, using the same rules as
+// SignersFiles. The name is a single non-hidden filename without its suffix.
+func NamedSignersFile(dir, name string) (string, error) {
+	if !ValidAliasName(name) || strings.HasPrefix(name, ".") {
+		return "", fmt.Errorf("invalid signers file name %q", name)
+	}
+	path := filepath.Join(dir, SignersDirName)
+	if err := checkDirs(dir, path, "signers"); err != nil {
+		return "", err
+	}
+	file := filepath.Join(path, name+".conf")
+	return file, checkFile(file, "signers")
+}
+
 // listFiles lists the files with one of the suffixes in the named
 // subdirectory of dir. A missing subdirectory returns no files.
 func listFiles(dir, sub, name string, suffixes ...string) ([]string, error) {
@@ -202,14 +216,8 @@ func listFiles(dir, sub, name string, suffixes ...string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s directory %q: %w", name, path, helper.UnwrapPathError(err))
 	}
-	for _, d := range []string{dir, path} {
-		info, err := os.Stat(d)
-		if err != nil {
-			return nil, fmt.Errorf("%s directory %q: %w", name, d, helper.UnwrapPathError(err))
-		}
-		if err := checkInfo(d, info); err != nil {
-			return nil, err
-		}
+	if err := checkDirs(dir, path, name); err != nil {
+		return nil, err
 	}
 	var paths []string
 	for _, e := range entries {
@@ -219,18 +227,35 @@ func listFiles(dir, sub, name string, suffixes ...string) ([]string, error) {
 			continue
 		}
 		file := filepath.Join(path, e.Name())
-		// Stat follows symlinks.
-		info, err := os.Stat(file)
-		if err != nil {
-			return nil, fmt.Errorf("%s file %q: %w", name, file, helper.UnwrapPathError(err))
-		}
-		if !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("%s file %q: not a regular file", name, file)
-		}
-		if err := checkInfo(file, info); err != nil {
+		if err := checkFile(file, name); err != nil {
 			return nil, err
 		}
 		paths = append(paths, file)
 	}
 	return paths, nil
+}
+
+func checkDirs(dir, path, name string) error {
+	for _, d := range []string{dir, path} {
+		info, err := os.Stat(d)
+		if err != nil {
+			return fmt.Errorf("%s directory %q: %w", name, d, helper.UnwrapPathError(err))
+		}
+		if err := checkInfo(d, info); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkFile(file, name string) error {
+	// Stat follows symlinks.
+	info, err := os.Stat(file)
+	if err != nil {
+		return fmt.Errorf("%s file %q: %w", name, file, helper.UnwrapPathError(err))
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s file %q: not a regular file", name, file)
+	}
+	return checkInfo(file, info)
 }

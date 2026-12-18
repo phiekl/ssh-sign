@@ -327,6 +327,7 @@ chmod 600 "$SSH_SIGN_CONFIG_DIR/config" "$SSH_SIGN_CONFIG_DIR/signers/local.conf
 ssh-sign sign -f data > configured.sig
 ssh-sign check -k work -f data -s configured.sig
 ssh-sign verify -p alice@example.com -f data -s configured.sig
+ssh-sign verify -a @local -a ca_signers -p alice@example.com -n file -f data -s cert.sig
 ```
 
 ## Revoke a key or a CA

@@ -70,10 +70,11 @@ entry with a **namespaces=** restriction is required. Restricted entries take
 precedence over unrestricted entries in this mode. **-N** skips both
 namespace checks. Key, principal and time checks still apply.
 
-- **-a**, **--allowed-signers-file** *file*: Read allowed signers from *file*.
-  Repeat **-a** to read only the given files in argument order, up to 64 MiB in
-  total. Omitting **-a** selects all configured signer files. See
-  [FILES](#files).
+- **-a**, **--allowed-signers-file** *file* | **@***name*: Read allowed signers
+  from a path or a configured file. **@work** selects **signers/work.conf**.
+  Use **./@work** for a literal path starting with **@**. Repeat **-a** to
+  read only the selected files in argument order, up to 64 MiB in total.
+  Omitting **-a** selects all configured signer files. See [FILES](#files).
 - **-r**, **--revoked-keys-file** *file*: Apply an additional text list or
   OpenSSH KRL in format version 1. Repeat **-r** to add files by path in
   argument order, up to 64 MiB in total. The configured revocation lists
@@ -196,6 +197,11 @@ Default source of allowed signers for **verify** when **-a** is omitted.
 Non-hidden regular **\*.conf** files are read in lexical order, with a
 combined limit of 64 MiB. The format is described in
 [**ssh-sign-allowed-signers**(5)](ssh-sign-allowed-signers.5.md).
+
+Select individual files by name with **verify -a @work -a @releases**. Omit
+the **.conf** suffix. Names may use the same characters as aliases and must not
+begin with a dot. Each selected file must exist and pass the same permission
+checks as the default files.
 
 ### ~/.ssh/sign/revoked/
 

@@ -1852,18 +1852,25 @@ func TestVerifySelectedSigners(t *testing.T) {
 	f := newFixture(t, "file")
 	entry := f.principal + " " + f.keyLine() + "\n"
 	signers := writeSigners(t, map[string]string{
-		"work.conf":  entry,
-		"other.conf": f.principal + " " + otherKeyLine,
+		"work.conf":     entry,
+		"other.conf":    f.principal + " " + otherKeyLine,
+		"personal.conf": entry,
+		".hidden.conf":  entry,
 	})
 	work := filepath.Join(signers, "work.conf")
 	other := filepath.Join(signers, "other.conf")
+	t.Chdir(f.dir)
+	if err := os.WriteFile("@literal", []byte(entry), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, tt := range []struct {
 		first, second, want string
 	}{
-		{work, f.allowed, work},
-		{f.allowed, work, f.allowed},
-		{other, work, work},
+		{"@work", f.allowed, work},
+		{f.allowed, "@work", f.allowed},
+		{"@other", "@work", work},
 		{f.allowed, other, f.allowed},
+		{"@other", "./@literal", "./@literal"},
 	} {
 		out, stderr, code := run(t, "verify", "-f", f.data, "-s", f.signature, "-n", "file",
 			"-a", tt.first, "--allowed-signers-file="+tt.second)
@@ -1873,9 +1880,45 @@ func TestVerifySelectedSigners(t *testing.T) {
 	}
 
 	// Selecting a subset must not include a matching entry from another file.
-	args := []string{"verify", "-f", f.data, "-s", f.signature, "-n", "file", "-a", other}
+	args := []string{"verify", "-f", f.data, "-s", f.signature, "-n", "file", "-a", "@other"}
 	if _, _, code := run(t, args...); code != 1 {
-		t.Errorf("verify with only %q exited %d, want 1", other, code)
+		t.Errorf("verify with only @other exited %d, want 1", code)
+	}
+	for _, ref := range []string{"@", "@.hidden", "@../work", "@work,other", "@*", "@missing", "@ssh-sign:work"} {
+		_, stderr, code := run(t, "verify", "-f", f.data, "-s", f.signature, "-n", "file", "-a", "@work", "-a", ref)
+		if code == 0 || !strings.Contains(stderr, "signers file") {
+			t.Errorf("verify with %q exited %d: %s, want a signers file error", ref, code, stderr)
+		}
+	}
+}
+
+func TestVerifyNamedSignersPermissions(t *testing.T) {
+	f := newFixture(t, "file")
+	entry := f.principal + " " + f.keyLine()
+	signers := writeSigners(t, map[string]string{"safe.conf": entry, "unsafe.conf": entry})
+	path := filepath.Join(signers, "unsafe.conf")
+	if err := os.Chmod(path, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	for ref, want := range map[string]int{"@safe": 0, "@unsafe": 1, path: 0} {
+		_, stderr, code := run(t, "verify", "-f", f.data, "-s", f.signature, "-n", "file", "-a", ref)
+		if code != want || want == 1 && !strings.Contains(stderr, "unsafe permissions") {
+			t.Errorf("verify with %q exited %d: %s, want %d", ref, code, stderr, want)
+		}
+	}
+
+	// Others could replace even a safe file in an unsafe directory.
+	for _, dir := range []string{signers, filepath.Dir(signers)} {
+		if err := os.Chmod(dir, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		_, stderr, code := run(t, "verify", "-f", f.data, "-s", f.signature, "-n", "file", "-a", "@safe")
+		if code != 1 || !strings.Contains(stderr, fmt.Sprintf("unsafe permissions: %q is writable", dir)) {
+			t.Errorf("verify with mode 0777 on %q exited %d: %s, want unsafe permissions", dir, code, stderr)
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

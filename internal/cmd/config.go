@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/crypto/ssh"
 	"pxy.se/go/ssh-sign/internal/config"
@@ -67,9 +68,9 @@ func resolveKeyReference(cfg *config.Config, ref string) (ssh.PublicKey, string,
 }
 
 // readSigners reads -a arguments in order, or all configured signers if omitted.
-func readSigners(log *slog.Logger, files []string) ([]flow.NamedBytes, error) {
-	if len(files) > 0 {
-		return readExplicitFiles(log, signersKind, files)
+func readSigners(log *slog.Logger, refs []string) ([]flow.NamedBytes, error) {
+	if len(refs) > 0 {
+		return readFiles(log, signersKind, refs, maxPolicyFilesSize, signerRefs)
 	}
 	dir, err := config.Dir()
 	if err != nil {
@@ -97,7 +98,7 @@ func readRevocations(log *slog.Logger, paths []string) ([]flow.NamedBytes, error
 	if err != nil || len(paths) == 0 {
 		return revoked, err
 	}
-	extra, err := readExplicitFiles(log, revokedKind, paths)
+	extra, err := readFiles(log, revokedKind, paths, maxPolicyFilesSize, explicitFiles)
 	if err != nil {
 		return nil, err
 	}
@@ -137,28 +138,40 @@ var (
 	revokedKind = fileKind{file: "revoked keys", files: "revoked keys"}
 )
 
+type fileSource int
+
+const (
+	explicitFiles fileSource = iota // Literal paths, as with ssh-keygen.
+	configFiles                     // Paths already checked by the config package.
+	signerRefs                      // A mix of literal paths and @name references.
+)
+
 // readConfigFiles reads the files one at a time, so that they need not stay
 // open until parsing after restrict. Together they may hold at most limit bytes.
 func readConfigFiles(
 	log *slog.Logger, kind fileKind, paths []string, limit int64,
 ) ([]flow.NamedBytes, error) {
-	return readFiles(log, kind, paths, limit, true)
-}
-
-// readExplicitFiles reads files named on the command line. Like ssh-keygen,
-// it does not check who can write to them.
-func readExplicitFiles(
-	log *slog.Logger, kind fileKind, paths []string,
-) ([]flow.NamedBytes, error) {
-	return readFiles(log, kind, paths, maxPolicyFilesSize, false)
+	return readFiles(log, kind, paths, limit, configFiles)
 }
 
 func readFiles(
-	log *slog.Logger, kind fileKind, paths []string, limit int64, checkPerms bool,
+	log *slog.Logger, kind fileKind, paths []string, limit int64, source fileSource,
 ) ([]flow.NamedBytes, error) {
 	files := make([]flow.NamedBytes, 0, len(paths))
 	remaining := limit
 	for _, path := range paths {
+		checkPerms := source == configFiles
+		if name, ok := strings.CutPrefix(path, "@"); source == signerRefs && ok {
+			dir, err := config.Dir()
+			if err != nil {
+				return nil, fmt.Errorf("cannot resolve %q: set %s (%w)", path, config.DirEnv, err)
+			}
+			path, err = config.NamedSignersFile(dir, name)
+			if err != nil {
+				return nil, err
+			}
+			checkPerms = true
+		}
 		data, err := readFile(log, kind, path, remaining, checkPerms)
 		if err != nil {
 			return nil, err
