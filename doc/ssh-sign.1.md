@@ -240,7 +240,10 @@ root. Group and other write permissions are rejected.
 - **SSH_AUTH_SOCK**: Path to the SSH agent socket used by **sign**.
 - **SSH_SIGN_CONFIG_DIR**: Directory containing **config**, **signers/** and
   **revoked/**.
-  Defaults to **~/.ssh/sign** when unset or empty.
+  Defaults to **~/.ssh/sign** when unset or empty. If **HOME** is unavailable,
+  set **SSH_SIGN_CONFIG_DIR**. **verify** fails if it cannot determine where to
+  look for revocation lists, even when given explicit signer and revocation
+  files.
 - **NO_COLOR**: Disable colored output when set to a nonempty value.
 
 ## Output

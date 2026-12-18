@@ -80,6 +80,10 @@ configured files and ordinary paths, as in `-a @work -a ./extra_signers`.
 `~/.ssh/sign/revoked/`, either a text list or an OpenSSH KRL. Repeat `-r`
 to add more lists by path.
 
+Set `SSH_SIGN_CONFIG_DIR` to use a different configuration directory. If `HOME`
+is unset, set it so verification can check for configured revocations, even
+with an explicit signers file.
+
 ### Landlock sandbox
 
 On Linux, once its inputs are open, `ssh-sign` uses Landlock to deny itself

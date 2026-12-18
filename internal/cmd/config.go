@@ -76,7 +76,7 @@ func readSigners(log *slog.Logger, refs []string) ([]flow.NamedBytes, error) {
 	if err != nil {
 		cli.Debug(log, cli.LevelDebug2, "config: no directory", "error", err)
 		return nil, cli.MarkUsage(fmt.Errorf(
-			"missing allowed signers: use -a or set %s (%w)", config.DirEnv, err,
+			"missing allowed signers: set %s (%w)", config.DirEnv, err,
 		))
 	}
 	paths, err := config.SignersFiles(dir)
@@ -109,8 +109,7 @@ func readRevocations(log *slog.Logger, paths []string) ([]flow.NamedBytes, error
 func defaultRevokedFiles(log *slog.Logger) ([]flow.NamedBytes, error) {
 	dir, err := config.Dir()
 	if err != nil {
-		cli.Debug(log, cli.LevelDebug2, "config: no directory", "error", err)
-		return nil, nil
+		return nil, fmt.Errorf("cannot locate configured revocations: set %s (%w)", config.DirEnv, err)
 	}
 	paths, err := config.RevokedFiles(dir)
 	var files []flow.NamedBytes
