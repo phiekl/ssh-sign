@@ -204,9 +204,9 @@ func (e *Entry) authorizePrincipal(cert *ssh.Certificate, principal string) erro
 	return nil
 }
 
-// CertificatePrincipals returns the principals that match a CA entry's
-// patterns when the certificate names that entry's key as its CA. It returns
-// nil for other entries and keys. Validate the certificate with
+// CertificatePrincipals returns the matching certificate principals in the
+// order of the CA entry's patterns. It returns nil unless the certificate
+// names the entry's key as its CA. Validate the certificate with
 // [sshsig.CertificateValidAt] before relying on these principals.
 //
 // ssh-keygen stops at an empty pattern here and ignores exclusions; honour
@@ -224,14 +224,27 @@ func (e *Entry) CertificatePrincipals(pk ssh.PublicKey) []string {
 
 func (e *Entry) matchingPrincipals(cert *ssh.Certificate) []string {
 	patterns := strings.Split(e.Principal, ",")
-	beforeEmpty := patterns
-	if i := slices.Index(patterns, ""); i >= 0 {
-		beforeEmpty = patterns[:i]
-	}
+	remaining := sshsig.CertificatePrincipals(cert)
 	var principals []string
-	for _, p := range sshsig.CertificatePrincipals(cert) {
-		if p != "" && patternsMatch(beforeEmpty, p) && patternsMatch(patterns, p) {
-			principals = append(principals, p)
+	// Git uses the first verified principal. Follow ssh-keygen's pattern
+	// order, retaining certificate order within each pattern.
+	for _, pattern := range patterns {
+		if pattern == "" {
+			break
+		}
+		if strings.HasPrefix(pattern, "!") {
+			continue
+		}
+		for i, p := range remaining {
+			if p == "" || !wildcardMatch(pattern, p) {
+				continue
+			}
+			// Only consider each principal once, applying exclusions
+			// from anywhere in the list.
+			remaining[i] = ""
+			if patternsMatch(patterns, p) {
+				principals = append(principals, p)
+			}
 		}
 	}
 	return principals

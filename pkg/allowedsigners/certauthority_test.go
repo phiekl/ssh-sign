@@ -301,6 +301,7 @@ func TestCertificatePrincipals(t *testing.T) {
 	f := parseLines(t,
 		"*@example.com,!bob@example.com cert-authority "+keyLine(ca.PublicKey()),
 		"*@example.com "+keyLine(cert),
+		"bob*,*,!carol* cert-authority "+keyLine(ca.PublicKey()),
 	)
 
 	if got := f.Entries[0].CertificatePrincipals(cert); !slices.Equal(got, []string{"alice@example.com"}) {
@@ -311,6 +312,10 @@ func TestCertificatePrincipals(t *testing.T) {
 	}
 	if got := f.Entries[1].CertificatePrincipals(cert); got != nil {
 		t.Errorf("CertificatePrincipals() = %q, want nil for a plain entry", got)
+	}
+	want := []string{"bob@example.com", "alice@example.com"}
+	if got := f.Entries[2].CertificatePrincipals(cert); !slices.Equal(got, want) {
+		t.Errorf("CertificatePrincipals() = %q, want %q in pattern order", got, want)
 	}
 }
 
