@@ -6,8 +6,10 @@ package config
 
 import (
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -179,8 +181,21 @@ func TestDir(t *testing.T) {
 	}
 
 	t.Setenv("HOME", "")
-	if _, err := Dir(); err == nil {
-		t.Errorf("Dir() error = nil without HOME, want an error")
+	previous := CurrentUser
+	t.Cleanup(func() { CurrentUser = previous })
+	for _, tt := range []struct {
+		home, want string
+		err        error
+	}{
+		{home: "/home/account", want: "/home/account/.ssh/sign"},
+		{home: ""},
+		{home: "relative"},
+		{home: "/home/account", err: errors.New("unknown user")},
+	} {
+		CurrentUser = func() (*user.User, error) { return &user.User{HomeDir: tt.home}, tt.err }
+		if got, err := Dir(); got != tt.want || (err == nil) != (tt.want != "") {
+			t.Errorf("Dir() = %q, %v without HOME for account home %q, %v, want %q", got, err, tt.home, tt.err, tt.want)
+		}
 	}
 }
 

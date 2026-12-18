@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -52,6 +53,9 @@ func ValidAliasName(name string) bool {
 	return true
 }
 
+// CurrentUser looks up the user's account when HOME is unset. Tests replace it.
+var CurrentUser = user.Current
+
 // Dir returns the config directory. An empty DirEnv uses the default.
 func Dir() (string, error) {
 	if dir := os.Getenv(DirEnv); dir != "" {
@@ -59,7 +63,12 @@ func Dir() (string, error) {
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", err
+		// Services, for example, may run without HOME.
+		u, userErr := CurrentUser()
+		if userErr != nil || !filepath.IsAbs(u.HomeDir) {
+			return "", err
+		}
+		home = u.HomeDir
 	}
 	return filepath.Join(home, ".ssh", "sign"), nil
 }

@@ -81,8 +81,8 @@ configured files and ordinary paths, as in `-a @work -a ./extra_signers`.
 to add more lists by path.
 
 Set `SSH_SIGN_CONFIG_DIR` to use a different configuration directory. If `HOME`
-is unset, set it so verification can check for configured revocations, even
-with an explicit signers file.
+is unset, the home directory is looked up from your user account. Verification
+fails if that lookup fails too, as it cannot check for configured revocations.
 
 ### Landlock sandbox
 

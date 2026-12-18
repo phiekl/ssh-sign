@@ -1607,19 +1607,6 @@ func TestSignReadsTheDefaultConfigDir(t *testing.T) {
 	}
 }
 
-func TestSignWithoutHomeOrConfigDir(t *testing.T) {
-	t.Setenv("HOME", "")
-	t.Setenv("SSH_SIGN_CONFIG_DIR", "")
-
-	_, stderr, code := run(t, "sign")
-	if code != 2 {
-		t.Errorf("exit status = %d, want 2", code)
-	}
-	if !strings.Contains(stderr, "error: sign: missing required flag: sign-key\n") {
-		t.Errorf("stderr = %q, want the missing flag reported", stderr)
-	}
-}
-
 func TestSignRejectsABadConfig(t *testing.T) {
 	startAgent(t)
 	tests := []struct {
@@ -1986,18 +1973,6 @@ func TestVerifyWithoutAllowedSigners(t *testing.T) {
 			t.Errorf("exit status = %d, want 2", code)
 		}
 		if want := want(signers); !strings.Contains(stderr, want) {
-			t.Errorf("stderr = %q, want %q", stderr, want)
-		}
-	})
-
-	t.Run("no config directory", func(t *testing.T) {
-		t.Setenv("HOME", "")
-		t.Setenv("SSH_SIGN_CONFIG_DIR", "")
-		_, stderr, code := run(t, args...)
-		if code != 2 {
-			t.Errorf("exit status = %d, want 2", code)
-		}
-		if want := "error: verify: missing allowed signers: set SSH_SIGN_CONFIG_DIR ($HOME is not defined)\n"; !strings.Contains(stderr, want) {
 			t.Errorf("stderr = %q, want %q", stderr, want)
 		}
 	})
@@ -2378,20 +2353,6 @@ func TestVerboseCountsKRLs(t *testing.T) {
 		"-f", f.data, "-s", f.signature, "-n", "file", "-p", f.principal)
 	if want := "verify: parsed revoked keys files=1 keys=0 krls=1"; code != 0 || !strings.Contains(stderr, want) {
 		t.Errorf("exit status = %d, stderr = %q, want 0 and %q", code, stderr, want)
-	}
-}
-
-func TestVerifyWithoutConfigDirectory(t *testing.T) {
-	f := newFixture(t, "file")
-	t.Setenv("HOME", "")
-	t.Setenv("SSH_SIGN_CONFIG_DIR", "")
-	args := []string{"verify", "-a", f.allowed, "-n", "file", "-f", f.data, "-s", f.signature}
-	if _, stderr, code := run(t, args...); code != 1 || !strings.Contains(stderr, "set SSH_SIGN_CONFIG_DIR") {
-		t.Errorf("verify exited %d: %q, want a missing config directory error", code, stderr)
-	}
-	t.Setenv("SSH_SIGN_CONFIG_DIR", t.TempDir())
-	if _, stderr, code := run(t, args...); code != 0 {
-		t.Errorf("verify exited %d: %q, want success with an explicit config directory", code, stderr)
 	}
 }
 

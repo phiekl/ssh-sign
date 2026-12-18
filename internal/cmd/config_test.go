@@ -5,10 +5,15 @@
 package cmd
 
 import (
+	"errors"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"pxy.se/go/ssh-sign/internal/config"
+	"pxy.se/go/ssh-sign/pkg/cli"
 )
 
 func TestReadConfigFilesBoundsTheTotalSize(t *testing.T) {
@@ -50,5 +55,29 @@ func TestReadConfigFilesReturnsBinaryData(t *testing.T) {
 	}
 	if files[0].Name != path || string(files[0].Data) != "SSHKRL\n\x00" {
 		t.Errorf("file = %q with %q, want the complete binary data", files[0].Name, files[0].Data)
+	}
+}
+
+// Without a config directory, signing uses no config, but verification must
+// not skip the configured revocations.
+func TestWithoutConfigDirectory(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv(config.DirEnv, "")
+	previous := config.CurrentUser
+	config.CurrentUser = func() (*user.User, error) { return nil, errors.New("unknown user") }
+	t.Cleanup(func() { config.CurrentUser = previous })
+
+	if cfg, err := loadConfig(nil); err != nil || cfg.Path != "" {
+		t.Errorf("loadConfig() = %+v, %v, want an empty config", cfg, err)
+	}
+	for _, paths := range [][]string{nil, {"explicit"}} {
+		_, err := readRevocations(nil, paths)
+		if err == nil || !strings.Contains(err.Error(), "cannot locate configured revocations: set SSH_SIGN_CONFIG_DIR") {
+			t.Errorf("readRevocations(%q) error = %v, want a missing config directory", paths, err)
+		}
+	}
+	_, err := readSigners(nil, nil)
+	if err == nil || !cli.IsUsageError(err) || !strings.Contains(err.Error(), "missing allowed signers: set SSH_SIGN_CONFIG_DIR") {
+		t.Errorf("readSigners() error = %v, want a missing config directory", err)
 	}
 }
