@@ -5,6 +5,7 @@
 package landlock
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -83,6 +84,30 @@ var childActions = map[string]func(target string) error{
 			_ = f.Close()
 		}
 		return err
+	},
+
+	// Only removing files is allowed under a removable directory.
+	"removable": func(target string) error {
+		file := filepath.Join(target, "file")
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			childFatal("creating a file: %v", err)
+		}
+		mustRestrict(target)
+		for name, err := range map[string]error{
+			"reading":  func() error { _, err := os.ReadFile(file); return err }(),
+			"writing":  os.WriteFile(file, nil, 0o600),
+			"creating": os.WriteFile(filepath.Join(target, "other"), nil, 0o600),
+		} {
+			if !errors.Is(err, os.ErrPermission) {
+				return fmt.Errorf("%s = %v, want it denied", name, err)
+			}
+		}
+		return os.Remove(file)
+	},
+
+	"remove": func(target string) error {
+		mustRestrict()
+		return os.Remove(target)
 	},
 
 	"write": func(target string) error {
@@ -240,12 +265,12 @@ func runChildAction(action, target string) int {
 	return 0
 }
 
-func mustRestrict() {
+func mustRestrict(removable ...string) {
 	// Tests requiring enforcement must not accept a best-effort no-op.
 	if !available() {
 		childFatal("landlock is unavailable")
 	}
-	if err := Restrict(nil); err != nil {
+	if err := Restrict(nil, removable...); err != nil {
 		childFatal("restricting: %v", err)
 	}
 }
@@ -340,7 +365,7 @@ func TestRestrictKeepsOpenFilesReadable(t *testing.T) {
 func TestRestrictDeniesFilesystemAccess(t *testing.T) {
 	requireLandlock(t)
 
-	for _, action := range []string{"open", "write"} {
+	for _, action := range []string{"open", "write", "remove"} {
 		t.Run(action, func(t *testing.T) {
 			assertDenied(t, action, targetFile(t))
 		})
@@ -349,6 +374,14 @@ func TestRestrictDeniesFilesystemAccess(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			assertDenied(t, action, t.TempDir())
 		})
+	}
+}
+
+func TestRestrictAllowsOnlyRemovalInRemovableDirectories(t *testing.T) {
+	requireLandlock(t)
+
+	if got := runChild(t, "removable", t.TempDir()); got != "ok" {
+		t.Errorf("using a removable directory = %q, want %q", got, "ok")
 	}
 }
 

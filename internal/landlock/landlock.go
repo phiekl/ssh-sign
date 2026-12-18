@@ -92,8 +92,9 @@ func applyMinimumABI(adjusted int) int {
 
 // Restrict denies new filesystem access, execution, TCP and UDP networking,
 // and access to external pathname and abstract unix sockets. Call it after
-// opening required inputs. Unsupported or disabled Landlock is not an error.
-func Restrict(log *slog.Logger) error {
+// opening required inputs. Files under the removable directories may still be
+// removed. Unsupported or disabled Landlock is not an error.
+func Restrict(log *slog.Logger, removable ...string) error {
 	cli.Debug(log, cli.LevelDebug2, "landlock: configuring",
 		"policy_abi", targetABI, "best_effort", true,
 	)
@@ -101,7 +102,11 @@ func Restrict(log *slog.Logger) error {
 	// Local timestamps need zone data before filesystem access is denied.
 	_, _ = time.Now().Zone()
 
-	if err := golandlock.V10.BestEffort().Restrict(); err != nil {
+	var rules []golandlock.Rule
+	if len(removable) > 0 {
+		rules = append(rules, golandlock.PathAccess(llsyscall.AccessFSRemoveFile, removable...))
+	}
+	if err := golandlock.V10.BestEffort().Restrict(rules...); err != nil {
 		return err
 	}
 	status, err := detectedABI()
