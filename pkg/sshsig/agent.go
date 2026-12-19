@@ -77,7 +77,7 @@ func agentSignerByFingerprint(
 	}
 	var matches []ssh.PublicKey
 	for _, s := range signers {
-		if openSSHFingerprint(s.PublicKey()) == fingerprint {
+		if OpenSSHFingerprint(s.PublicKey()) == fingerprint {
 			matches = append(matches, s.PublicKey())
 		}
 	}
@@ -109,9 +109,9 @@ func CheckFingerprint(fingerprint string) error {
 
 const fingerprintPrefix = "SHA256:"
 
-// openSSHFingerprint returns the SHA256 fingerprint OpenSSH prints for pk. A
+// OpenSSHFingerprint returns the SHA256 fingerprint OpenSSH prints for pk. A
 // certificate has the fingerprint of its key.
-func openSSHFingerprint(pk ssh.PublicKey) string {
+func OpenSSHFingerprint(pk ssh.PublicKey) string {
 	if cert, err := unwrapCertificate(pk); err == nil && cert != nil {
 		pk = cert.Key
 	}

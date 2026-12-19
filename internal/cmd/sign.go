@@ -75,34 +75,40 @@ func (c *SignCommand) Run(log *slog.Logger) (fmt.Stringer, []error) {
 	}
 	debugInput(log, "data", c.dataFile)
 
-	// Connect to the agent before restricting pathname access. A failure to
-	// hand back the socket after signing does not invalidate the signature.
-	conn, agent, err := sshsig.ConnectAgent(log)
-	if err != nil {
-		return nil, []error{fmt.Errorf("failed agent connection: %w", err)}
-	}
-	defer func() { _ = conn.Close() }()
-
-	if err := restrict(log); err != nil {
-		return nil, []error{err}
-	}
-
-	var signer ssh.Signer
-	if fingerprint != "" {
-		signer, err = sshsig.AgentSignerByFingerprint(log, conn, agent, fingerprint)
-	} else {
-		signer, err = sshsig.AgentSigner(log, conn, agent, pk)
-	}
-	if err != nil {
-		return nil, []error{fmt.Errorf("agent: %w", err)}
-	}
-	c.commandOpts.Signer = signer
-
-	res, err := flow.Sign(&c.commandOpts)
+	res, err := signWithAgent(&c.commandOpts, pk, fingerprint)
 	if err != nil {
 		return nil, []error{err}
 	}
 	return res, nil
+}
+
+// signWithAgent enters the sandbox and signs with the agent key pk, or the one
+// with the given fingerprint. All other inputs in opts must be open.
+func signWithAgent(
+	opts *flow.SignOpts, pk ssh.PublicKey, fingerprint string, removable ...string,
+) (*flow.SignResult, error) {
+	log := opts.Log
+	// Connect to the agent before restricting pathname access. A failure to
+	// hand back the socket after signing does not invalidate the signature.
+	conn, agent, err := sshsig.ConnectAgent(log)
+	if err != nil {
+		return nil, fmt.Errorf("failed agent connection: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	if err := restrict(log, removable...); err != nil {
+		return nil, err
+	}
+
+	if fingerprint != "" {
+		opts.Signer, err = sshsig.AgentSignerByFingerprint(log, conn, agent, fingerprint)
+	} else {
+		opts.Signer, err = sshsig.AgentSigner(log, conn, agent, pk)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("agent: %w", err)
+	}
+	return flow.Sign(opts)
 }
 
 // resolveSignKey resolves ref like resolveKeyReference, but also accepts the

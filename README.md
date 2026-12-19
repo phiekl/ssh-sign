@@ -54,6 +54,39 @@ subject keys and as CA keys.
 OpenSSH supports `ssh-mldsa44-ed25519` since 10.6. `ssh-mldsa87-p384` is not
 yet in an OpenSSH release.
 
+### Signing Git commits and tags
+
+Git can use `ssh-sign` to sign and verify commits and tags. To use your
+configured `sign.key` and all files in `signers/`, set both options to
+`@ssh-sign`. The signing key must be in your SSH agent.
+
+```sh
+git config --global gpg.format ssh
+git config --global gpg.ssh.program ssh-sign
+git config --global user.signingkey @ssh-sign
+git config --global gpg.ssh.allowedSignersFile @ssh-sign
+```
+
+For a particular repository, you can select a key alias and limit verification
+to specific signer files. These settings use the `work` alias for signing and
+read only `signers/work.conf` and `signers/releases.conf` for verification.
+
+```sh
+git config user.signingkey @ssh-sign:work
+git config gpg.ssh.allowedSignersFile @ssh-sign:work,releases
+```
+
+Git's usual public key and allowed signers file paths also work. Configured
+revocations apply in all cases.
+
+For signed pushes, Git runs `ssh-keygen -lf` directly to get the key
+fingerprint. It treats `@ssh-sign` and `@ssh-sign:work` as file names. You can
+override `user.signingkey` for one push with the path to your public key.
+
+```sh
+git -c user.signingkey="$HOME/.ssh/id_ed25519.pub" push --signed
+```
+
 ### Signature inspection and JSON output
 
 `inspect` shows the public key fingerprint, namespace, hash algorithm and
@@ -80,9 +113,10 @@ configured files and ordinary paths, as in `-a @work -a ./extra_signers`.
 `~/.ssh/sign/revoked/`, either a text list or an OpenSSH KRL. Repeat `-r`
 to add more lists by path.
 
-Set `SSH_SIGN_CONFIG_DIR` to use a different configuration directory. If `HOME`
-is unset, the home directory is looked up from your user account. Verification
-fails if that lookup fails too, as it cannot check for configured revocations.
+Set `SSH_SIGN_CONFIG_DIR` to use a different configuration directory for both
+the CLI and Git. If `HOME` is unset, the home directory is looked up from your
+user account. Verification fails if that lookup fails too, as it cannot check
+for configured revocations.
 
 ### Landlock sandbox
 

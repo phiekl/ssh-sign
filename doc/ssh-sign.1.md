@@ -15,6 +15,7 @@ ssh-sign verify -f data [options]
 ssh-sign check -f data (-k key | -K) [options]
 ssh-sign inspect [options]
 ssh-sign version [options]
+ssh-sign -Y operation [options] [file]
 ```
 
 **ssh-sign** creates, verifies and inspects SSHSIG signatures, the format used
@@ -136,6 +137,66 @@ Show the version. Builds made with **make** use the version from
 **git describe** by default. Other builds use the module version recorded by
 Go, or **unknown** when it is unavailable.
 
+## Git
+
+Git signs and verifies commits and tags with **ssh-sign** when
+**gpg.ssh.program** names it.
+
+```sh
+git config --global gpg.format ssh
+git config --global gpg.ssh.program ssh-sign
+git config --global user.signingkey @ssh-sign
+git config --global gpg.ssh.allowedSignersFile @ssh-sign
+```
+
+For **user.signingkey**, **@ssh-sign** uses **sign.key** from the configuration
+file. **@ssh-sign:work** selects the **work** alias directly. A public key
+file path or a public key line prefixed with **key::** also works. The key
+must be available through the agent. A private key file is refused.
+
+For signed pushes, Git runs **ssh-keygen -lf** directly to get the key
+fingerprint, regardless of **gpg.ssh.program**. It treats **@ssh-sign** and
+**@ssh-sign:work** as file names. Use a public key path or a **key::** line
+for **user.signingkey** when signing pushes with **git push --signed** or
+**push.gpgSign**. To override the key for one push, run
+
+```sh
+git -c user.signingkey="$HOME/.ssh/id_ed25519.pub" push --signed
+```
+
+Git requires **gpg.ssh.allowedSignersFile** for verification. **@ssh-sign**
+uses all configured signer files. **@ssh-sign:work,releases** selects only
+**signers/work.conf** and **signers/releases.conf**, in that order. Separate
+names with commas and no spaces. A path selects a single allowed signers file.
+
+Both settings honor **SSH_SIGN_CONFIG_DIR**. The configured revocation lists
+apply in addition to **gpg.ssh.revocationFile**.
+Allowed signers entries and certificates are checked at the time of the commit
+or tag. If Git omits the verification time, as it can for the Unix epoch,
+**ssh-sign** uses the current time.
+
+Git runs **ssh-sign -Y** with the options of **ssh-keygen -Y**. The following
+forms are supported for this purpose. Other programs and scripts should use
+the commands above.
+
+```
+ssh-sign -Y sign -n namespace -f key_file [-U] file
+ssh-sign -Y find-principals -f allowed_signers -s signature
+         [-O verify-time=time]
+ssh-sign -Y verify -n namespace -f allowed_signers -I principal -s signature
+         [-r revoked_keys] [-O verify-time=time]
+ssh-sign -Y check-novalidate -n namespace -s signature [-O verify-time=time]
+```
+
+- **sign**: Sign *file* and write the signature to a new file with **.sig**
+  appended to the name. An existing file is not replaced. **-U** has no effect
+  because the agent is always used.
+- **find-principals**: List the principals of the first entry that accepts the
+  signer.
+- **verify**: Verify the data on stdin for a principal.
+- **check-novalidate**: Verify the data on stdin without authenticating the
+  signer.
+
 ## Verification inputs
 
 **verify** and **check** accept these options.
@@ -198,10 +259,10 @@ Non-hidden regular **\*.conf** files are read in lexical order, with a
 combined limit of 64 MiB. The format is described in
 [**ssh-sign-allowed-signers**(5)](ssh-sign-allowed-signers.5.md).
 
-Select individual files by name with **verify -a @work -a @releases**. Omit
-the **.conf** suffix. Names may use the same characters as aliases and must not
-begin with a dot. Each selected file must exist and pass the same permission
-checks as the default files.
+Select individual files by name with **verify -a @work -a @releases** or
+Git's **@ssh-sign:work,releases**. Omit the **.conf** suffix. Names may use
+the same characters as aliases and must not begin with a dot. Each selected
+file must exist and pass the same permission checks as the default files.
 
 ### ~/.ssh/sign/revoked/
 
@@ -242,14 +303,14 @@ root. Group and other write permissions are rejected.
   **revoked/**.
   Defaults to **~/.ssh/sign** when unset or empty. If **HOME** is unset,
   the home directory is looked up from the user account. Binaries built with
-  **make** only read **/etc/passwd** for this on Unix systems. **verify** fails
-  if it cannot determine where to look for revocation lists, even when given
-  explicit signer and revocation files.
+  **make** only read **/etc/passwd** for this on Unix systems. Both **verify**
+  and Git verification fail if they cannot determine where to look for
+  revocation lists, even when given explicit signer and revocation files.
 - **NO_COLOR**: Disable colored output when set to a nonempty value.
-- **TZ**: Local time zone for timestamps without an offset. Use a named
-  zone such as **America/New_York** or a fixed POSIX offset such as **EST5**.
-  If Go cannot load the zone and the value is not a fixed offset, **ssh-sign**
-  rejects local timestamps.
+- **TZ**: Local time zone for timestamps without an offset, including Git's
+  local verification time. Use a named zone such as **America/New_York** or
+  a fixed POSIX offset such as **EST5**. If Go cannot load the zone and
+  the value is not a fixed offset, **ssh-sign** rejects local timestamps.
 
 ## Output
 
@@ -301,6 +362,10 @@ On Linux, **ssh-sign** uses Landlock once it has opened its inputs and, for
 **sign**, connected to the agent. From then on it cannot open files, run
 programs, use the network or connect to other Unix sockets. Files already
 open remain usable.
+
+**-Y sign** creates the signature file before entering the sandbox. It may still
+remove files in that file's directory and its subdirectories, which lets it
+clean up when signing fails.
 
 The sandbox is best effort. Older kernels enforce fewer restrictions, and
 without Landlock support the command runs unrestricted. Use **-v** to see the

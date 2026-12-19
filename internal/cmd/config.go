@@ -72,6 +72,12 @@ func readSigners(log *slog.Logger, refs []string) ([]flow.NamedBytes, error) {
 	if len(refs) > 0 {
 		return readFiles(log, signersKind, refs, maxPolicyFilesSize, signerRefs)
 	}
+	return readDefaultSigners(log, "use -a or ")
+}
+
+// readDefaultSigners includes the caller's alternative in the hint when
+// no signers are configured. Git users cannot pass -a.
+func readDefaultSigners(log *slog.Logger, alternative string) ([]flow.NamedBytes, error) {
 	dir, err := config.Dir()
 	if err != nil {
 		cli.Debug(log, cli.LevelDebug2, "config: no directory", "error", err)
@@ -86,7 +92,7 @@ func readSigners(log *slog.Logger, refs []string) ([]flow.NamedBytes, error) {
 	if paths == nil {
 		signers := filepath.Join(dir, config.SignersDirName)
 		return nil, cli.MarkUsage(fmt.Errorf(
-			"missing allowed signers: use -a or add *.conf files to %q", signers,
+			"missing allowed signers: %sadd *.conf files to %q", alternative, signers,
 		))
 	}
 	return readConfigFiles(log, signersKind, paths, maxPolicyFilesSize)

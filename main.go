@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"golang.org/x/term"
 	"pxy.se/go/ssh-sign/internal/args"
@@ -28,6 +29,11 @@ var commands = []struct {
 }
 
 func main() {
+	// Git runs gpg.ssh.program with the arguments of ssh-keygen -Y.
+	if len(os.Args) > 1 && os.Args[1] == "-Y" {
+		runKeygen(os.Args[2:])
+	}
+
 	root := args.NewSet("ssh-sign")
 	for _, c := range commands {
 		root.Command(c.name, c.description)
@@ -96,6 +102,23 @@ func main() {
 	os.Exit(0)
 }
 
+// runKeygen runs an ssh-keygen -Y operation and exits.
+func runKeygen(argv []string) {
+	out, errs := cmd.Keygen(argv)
+	if err := writeText(os.Stdout, out); err != nil {
+		errs = append(errs, fmt.Errorf("failed writing output: %w", err))
+	}
+	for _, err := range errs {
+		if cli.IsUsageError(err) {
+			dieUsage("-Y", errs...)
+		}
+	}
+	if len(errs) > 0 {
+		die("-Y", errs...)
+	}
+	os.Exit(0)
+}
+
 // exitOnHelpOrUsage writes help to stdout for -h/--help and exits 0, or to
 // stderr when arguments are missing and exits 2. Other errors return.
 func exitOnHelpOrUsage(s *args.Set, err error) {
@@ -140,7 +163,13 @@ func dieUsage(prefix string, errs ...error) {
 func reportErrors(prefix string, errs ...error) {
 	color := colorEnabled(os.Stderr)
 	for _, err := range errs {
-		line := fmt.Sprintf("error: %s: %s", prefix, cli.EscapeControl(err.Error()))
+		line := cli.EscapeControl(err.Error())
+		if prefix == "-Y" {
+			// Git interprets "usage:" even in file names as an outdated ssh-keygen.
+			line = "ssh-sign: " + strings.ReplaceAll(line, "usage:", `usage\x3a`)
+		} else {
+			line = fmt.Sprintf("error: %s: %s", prefix, line)
+		}
 		if color {
 			line = cli.ColorError(line)
 		}

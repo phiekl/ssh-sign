@@ -329,9 +329,9 @@ func TestCheck(t *testing.T) {
 		if len(errs) != 0 {
 			t.Fatalf("Check() errors = %v, want none", errs)
 		}
-		if res.Authentication != "valid" || res.Designation != "valid" ||
-			res.Verification != "valid" {
-			t.Errorf("Check() = %+v, want everything valid", res)
+		want := CheckResult{Authentication: "valid", Designation: "valid", Verification: "valid"}
+		if *res != want {
+			t.Errorf("Check() = %+v, want %+v", res, want)
 		}
 	})
 

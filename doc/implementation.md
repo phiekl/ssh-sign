@@ -53,6 +53,36 @@ is read from stdin, `ssh-sign` skips up to 1024 bytes of whitespace-only lines
 before the header. This goes beyond the SSHSIG format, and `ssh-keygen`
 rejects such lines. A signature file must still start with the header.
 
+## Git
+
+Git runs `gpg.ssh.program` as a single program without extra arguments.
+`ssh-sign` therefore recognizes a leading `-Y` and handles the `ssh-keygen`
+operations Git uses in [internal/cmd/keygen.go](../internal/cmd/keygen.go).
+Git parses the `Good "git" signature` line, whose format follows `ssh-keygen`.
+Git also looks for `usage:` in stderr and then reports an outdated
+`ssh-keygen`. Error messages in this mode therefore escape that colon, even in
+file names.
+
+Git passes `user.signingkey` and `gpg.ssh.allowedSignersFile` on as `-f`. Only
+`@ssh-sign` and values starting with `@ssh-sign:` refer to the configuration
+directory. All other values are paths, as with `ssh-keygen`.
+
+`TestGitSigning` signs commits and tags with each conventional and hybrid key
+type and compares Git's results with those from `ssh-keygen`.
+`TestGitVerificationMatchesOpenSSH` compares the status, signer and trust level
+Git reports for a fixed set of allowed signers entries, revoked keys,
+certificates and a tampered commit. FIDO keys are not covered. The error
+messages differ from those of `ssh-keygen`, as do the exit codes.
+
+`TestGitConfiguredSigningKeys` signs with `sign.key` and with an alias.
+`TestGitConfiguredSigners` verifies commits and tags with all configured signer
+files and with selected ones, and checks that configured revocations apply.
+`TestGitLogUnknownSigner` checks the message Git shows when no entry matches
+the signing key. `TestGitWithoutAllowedSigners` covers the errors when no
+signers are configured. `TestGitLocalVerifyTime` checks that time limits apply
+at the commit time in different time zones, and `TestGitUnixEpoch` covers
+commits for which Git passes no time. Signed pushes are not covered.
+
 ## Landlock
 
 On Linux, each command opens its inputs, and `sign` connects to
@@ -63,6 +93,14 @@ and UDP networking, and access to external pathname and abstract Unix
 sockets. Existing file descriptors remain usable. The local time zone is
 loaded beforehand, since timestamps may need it after filesystem access is
 denied.
+
+`ssh-sign -Y sign` creates the signature file before it enters the sandbox,
+and keeps the right to remove files under that directory. Git does not remove
+the file if signing fails.
+On Unix, signing stops and removes the unfinished file on SIGINT, SIGHUP or
+SIGTERM. If the caller ignores SIGINT or SIGHUP, that signal stays ignored.
+Go installs its own SIGTERM handler at startup, so SIGTERM still stops signing
+even if the caller ignored it.
 
 Older kernels get the subset their ABI supports. With an unsupported kernel
 or disabled Landlock, the command runs unrestricted. go-landlock treats a

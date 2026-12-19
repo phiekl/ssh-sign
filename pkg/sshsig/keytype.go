@@ -54,6 +54,34 @@ func KnownKeyType(keyType string) bool {
 	return isSupportedKeyType(keyType) || keyTypeLabels[keyType]
 }
 
+// openSSHKeyNames are the names ssh-keygen prints for plain key types.
+var openSSHKeyNames = map[string]string{
+	ssh.KeyAlgoRSA:        "RSA",
+	ssh.KeyAlgoECDSA256:   "ECDSA",
+	ssh.KeyAlgoECDSA384:   "ECDSA",
+	ssh.KeyAlgoECDSA521:   "ECDSA",
+	ssh.KeyAlgoSKECDSA256: "ECDSA-SK",
+	ssh.KeyAlgoED25519:    "ED25519",
+	ssh.KeyAlgoSKED25519:  "ED25519-SK",
+	KeyAlgoMLDSA44Ed25519: "MLDSA44-ED25519",
+	KeyAlgoMLDSA87P384:    "MLDSA87-P384",
+}
+
+// OpenSSHKeyName returns the name ssh-keygen prints for the type of pk, such
+// as ED25519 or RSA-CERT.
+func OpenSSHKeyName(pk ssh.PublicKey) string {
+	keyType, suffix := "", ""
+	if cert, err := unwrapCertificate(pk); err == nil && cert != nil {
+		keyType, suffix = cert.Key.Type(), "-CERT"
+	} else {
+		keyType = pk.Type()
+	}
+	if name, ok := openSSHKeyNames[keyType]; ok {
+		return name + suffix
+	}
+	return "UNKNOWN"
+}
+
 func isSupportedKeyType(keyType string) bool {
 	_, hybrid := hybridCertKeyType(keyType)
 	return hybrid || supportedKeyTypes[keyType] || supportedCertificateTypes[keyType]

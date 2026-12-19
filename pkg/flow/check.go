@@ -54,18 +54,25 @@ func (r CheckResult) fields() []cli.Field {
 // Check verifies a signature with optional key and namespace checks.
 // It reports all independent failures and may return a result with errors.
 func Check(opts *CheckOpts) (*CheckResult, []error) {
+	res, _, errs := CheckWithKey(opts)
+	return res, errs
+}
+
+// CheckWithKey is like Check but also returns the public key in the signature.
+// The key is unauthenticated when NoAuthKey is set or authentication fails.
+func CheckWithKey(opts *CheckOpts) (*CheckResult, ssh.PublicKey, []error) {
 	var errs []error
 	var err error
 	var pk ssh.PublicKey
 	if opts == nil {
-		return nil, []error{fmt.Errorf("options are required")}
+		return nil, nil, []error{fmt.Errorf("options are required")}
 	}
 
 	if err := requireReader(opts.SignatureFile, "signature file"); err != nil {
-		return nil, []error{err}
+		return nil, nil, []error{err}
 	}
 	if err := requireReader(opts.VerifyFile, "verify file"); err != nil {
-		return nil, []error{err}
+		return nil, nil, []error{err}
 	}
 
 	if err := CheckAuthKey(opts.AuthKey, opts.NoAuthKey); err != nil {
@@ -75,20 +82,20 @@ func Check(opts *CheckOpts) (*CheckResult, []error) {
 		errs = append(errs, err)
 	}
 	if len(errs) > 0 {
-		return nil, errs
+		return nil, nil, errs
 	}
 
 	if !opts.NoAuthKey {
 		pk, err = sshsig.ParsePublicKeyLine(opts.AuthKey)
 		if err != nil {
-			return nil, append(errs, fmt.Errorf("invalid authentication key: %w", err))
+			return nil, nil, append(errs, fmt.Errorf("invalid authentication key: %w", err))
 		}
 		cli.Debug(opts.Log, cli.LevelDebug2, "check: expecting", keyAttr("key", pk))
 	}
 
 	sig, err := sshsig.SignatureRead(opts.SignatureFile)
 	if err != nil {
-		return nil, append(errs, err)
+		return nil, nil, append(errs, err)
 	}
 	debugSignature(opts.Log, "check", sig)
 
@@ -97,7 +104,7 @@ func Check(opts *CheckOpts) (*CheckResult, []error) {
 		timestamp = time.Now()
 	}
 
-	res := CheckResult{}
+	var res CheckResult
 	var verificationErr error
 	if opts.NoAuthKey {
 		// -K skips signer authentication and the certificate validity window.
@@ -138,7 +145,7 @@ func Check(opts *CheckOpts) (*CheckResult, []error) {
 		res.Verification = "valid"
 	case sshsig.IsReadError(err):
 		// A read failure leaves verification undecided.
-		return nil, append(errs, fmt.Errorf("failed reading data to verify: %w", err))
+		return nil, nil, append(errs, fmt.Errorf("failed reading data to verify: %w", err))
 	default:
 		res.Verification = "invalid"
 		errs = append(errs, err)
@@ -149,5 +156,5 @@ func Check(opts *CheckOpts) (*CheckResult, []error) {
 		"verification", res.Verification,
 	)
 
-	return &res, errs
+	return &res, sig.PublicKey, errs
 }

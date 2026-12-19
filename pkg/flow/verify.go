@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/crypto/ssh"
 	"pxy.se/go/ssh-sign/pkg/allowedsigners"
 	"pxy.se/go/ssh-sign/pkg/cli"
 	"pxy.se/go/ssh-sign/pkg/revokedkeys"
@@ -47,6 +48,8 @@ type VerifyResult struct {
 	Verification string   `json:"verification"`
 	// Entry is the matched allowed signers entry, if any.
 	Entry *VerifyEntry `json:"entry,omitempty"`
+	// PublicKey is the key in the signature.
+	PublicKey ssh.PublicKey `json:"-"`
 }
 
 // VerifyEntry locates an allowed signers entry.
@@ -134,7 +137,7 @@ func Verify(opts *VerifyOpts) (*VerifyResult, []error) {
 	debugSignature(opts.Log, "verify", sig)
 
 	// Run every check rather than stopping at the first failure.
-	res := VerifyResult{Namespace: sig.Namespace}
+	res := VerifyResult{Namespace: sig.Namespace, PublicKey: sig.PublicKey}
 	var errs []error
 
 	ent, restricted, matchErr := matchSigner(opts, parsed, sig, timestamp)

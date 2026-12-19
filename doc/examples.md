@@ -359,6 +359,29 @@ ssh-sign verify -a allowed_signers -r revoked.krl -p alice@example.com -n file -
 Text lists and KRLs in the `revoked/` directory of the configuration
 directory apply to every verification, without `-r`.
 
+## Sign and verify Git commits
+
+Create a repository that signs with the configured `work` alias. Give Git its
+own signer file because the earlier `local.conf` only allows the `file`
+namespace. A Git signature uses the `git` namespace.
+
+```sh
+printf 'alice@example.com namespaces="git" %s\n' "$(cat key.pub)" > "$SSH_SIGN_CONFIG_DIR/signers/git.conf"
+chmod 600 "$SSH_SIGN_CONFIG_DIR/signers/git.conf"
+git init -q repo
+git -C repo config user.name Alice
+git -C repo config user.email alice@example.com
+git -C repo config gpg.format ssh
+git -C repo config gpg.ssh.program ssh-sign
+git -C repo config gpg.ssh.allowedSignersFile @ssh-sign:git
+git -C repo config user.signingkey @ssh-sign:work
+
+git -C repo commit -q -S --allow-empty -m 'Signed commit'
+git -C repo verify-commit HEAD
+```
+
+Set `commit.gpgsign` and `tag.gpgsign` to `true` to sign without `-S` and `-s`.
+
 ## Exchange signatures with OpenSSH
 
 Verify a signature produced by `ssh-sign` with OpenSSH, then sign using
