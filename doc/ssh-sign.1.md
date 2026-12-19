@@ -246,6 +246,10 @@ root. Group and other write permissions are rejected.
   if it cannot determine where to look for revocation lists, even when given
   explicit signer and revocation files.
 - **NO_COLOR**: Disable colored output when set to a nonempty value.
+- **TZ**: Local time zone for timestamps without an offset. Use a named
+  zone such as **America/New_York** or a fixed POSIX offset such as **EST5**.
+  If Go cannot load the zone and the value is not a fixed offset, **ssh-sign**
+  rejects local timestamps.
 
 ## Output
 

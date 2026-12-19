@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"pxy.se/go/ssh-sign/internal/helper"
 )
 
 // ParseKeygenTimestamp parses timestamps in the formats documented by ssh-keygen:
@@ -22,15 +24,14 @@ func ParseKeygenTimestamp(s string) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("empty timestamp")
 	}
 
-	utc := false
-	if strings.HasSuffix(s, "Z") {
-		utc = true
-		s = strings.TrimSuffix(s, "Z")
-	}
-
-	loc := time.Local
-	if utc {
-		loc = time.UTC
+	s, utc := strings.CutSuffix(s, "Z")
+	loc := time.UTC
+	if !utc {
+		var err error
+		loc, err = helper.LocalTimeZone()
+		if err != nil {
+			return time.Time{}, err
+		}
 	}
 
 	var format string

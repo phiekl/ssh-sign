@@ -385,6 +385,10 @@ func TestParseOptions(t *testing.T) {
 }
 
 func TestParseValidityOptions(t *testing.T) {
+	previous := time.Local
+	const localOffset = 2 * 60 * 60
+	time.Local = time.FixedZone("test-local", localOffset)
+	t.Cleanup(func() { time.Local = previous })
 	f := parseLines(t,
 		`alice@example.com valid-after="20260101",valid-before="20260201Z" `+testKey,
 	)
@@ -395,19 +399,12 @@ func TestParseValidityOptions(t *testing.T) {
 			options.ValidAfter, options.ValidBefore)
 	}
 	// A zoneless timestamp is local, a trailing Z makes it UTC.
-	if _, offset := options.ValidAfter.Zone(); offset != localOffset(t, *options.ValidAfter) {
+	if _, offset := options.ValidAfter.Zone(); offset != localOffset {
 		t.Errorf("ValidAfter zone offset = %d, want the local offset", offset)
 	}
 	if _, offset := options.ValidBefore.Zone(); offset != 0 {
 		t.Errorf("ValidBefore zone offset = %d, want 0 (UTC)", offset)
 	}
-}
-
-// localOffset returns the local zone offset in effect at t.
-func localOffset(t *testing.T, at time.Time) int {
-	t.Helper()
-	_, offset := at.In(time.Local).Zone()
-	return offset
 }
 
 // Record malformed lines without rejecting the whole file.
