@@ -7,7 +7,6 @@ package sshsig
 import (
 	"crypto/sha512"
 	"errors"
-	"fmt"
 	"strings"
 
 	"golang.org/x/crypto/ssh"
@@ -161,32 +160,21 @@ func verifiablePublicKey(pk ssh.PublicKey) (ssh.PublicKey, error) {
 		}
 		return pk, nil
 	}
-	if _, ok := pk.(*agent.Key); ok && isCertificateType(pk.Type()) {
-		return parseKeyBlob(pk.Marshal())
-	}
 	switch pk.(type) {
 	case *mldsa87P384Key:
 		return pk, nil
 	}
-	parse, ok := hybridKeyParsers[pk.Type()]
-	if ok {
-		return parse(pk.Marshal())
-	}
-	// A key, such as an agent's, must name its type in its encoding.
-	var wire struct {
-		Name string
-		Rest []byte `ssh:"rest"`
-	}
-	if err := ssh.Unmarshal(pk.Marshal(), &wire); err != nil {
+	blob, err := labelledKeyBlob(pk)
+	if err != nil {
 		return nil, err
 	}
-	if wire.Name != pk.Type() {
-		return nil, fmt.Errorf("key type %s does not match its encoding %s",
-			QuoteToken(pk.Type()), QuoteToken(wire.Name))
+	keyType := pk.Type()
+	if _, ok := pk.(*agent.Key); ok && isCertificateType(keyType) {
+		return parseKeyBlob(blob)
 	}
-	if wire.Name == KeyAlgoMLDSA44Ed25519 {
+	if isHybridKeyType(keyType) || keyType == KeyAlgoMLDSA44Ed25519 {
 		// A wrapper may not verify, or may hold a malformed key.
-		return ssh.ParsePublicKey(pk.Marshal())
+		return parsePublicKeyBlob(blob)
 	}
 	return pk, nil
 }

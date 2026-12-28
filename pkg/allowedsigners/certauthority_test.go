@@ -320,6 +320,23 @@ func TestCertificatePrincipals(t *testing.T) {
 	}
 }
 
+func TestMatchEntryFindsNoEntryForAMislabelledKey(t *testing.T) {
+	ca, pk := newSigner(t), newSigner(t).PublicKey()
+	cert := issue(t, ca, "alice")
+	f := parseLines(t, "alice "+keyLine(pk), "alice cert-authority "+keyLine(ca.PublicKey()))
+	for name, key := range map[string]ssh.PublicKey{
+		"plain key":          &agent.Key{Format: ssh.KeyAlgoECDSA256, Blob: pk.Marshal()},
+		"certificate":        &agent.Key{Format: ssh.CertAlgoRSAv01, Blob: cert.Marshal()},
+		"custom plain key":   sshtest.CustomKey{PublicKey: pk, KeyType: ssh.KeyAlgoECDSA256},
+		"custom certificate": sshtest.CustomKey{PublicKey: cert, KeyType: ssh.CertAlgoRSAv01},
+	} {
+		got, err := f.MatchEntry(key, "alice", "file", at(t, "2026-06-01"))
+		if got != nil || err != nil {
+			t.Errorf("MatchEntry(%s) = %v, %v, want no match", name, got, err)
+		}
+	}
+}
+
 type countedCertificateKey struct {
 	ssh.PublicKey
 	marshalCalls int

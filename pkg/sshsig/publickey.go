@@ -16,7 +16,8 @@ import (
 )
 
 // PublicKeyEqual checks if two public keys are the same. A key that cannot be
-// encoded, such as a nil key or an incomplete certificate, equals no key.
+// encoded, such as a nil key or an incomplete certificate, equals no key. Neither
+// does a key whose encoding names another type than its Type.
 func PublicKeyEqual(pk1, pk2 ssh.PublicKey) bool {
 	return equalEncodings(publicKeyEncoding(pk1), publicKeyEncoding(pk2))
 }
@@ -46,7 +47,11 @@ func publicKeyEncoding(pk ssh.PublicKey) []byte {
 	if key, ok := pk.(*Certificate); ok {
 		return key.blob
 	}
-	return pk.Marshal()
+	blob, err := labelledKeyBlob(pk)
+	if err != nil {
+		return nil
+	}
+	return blob
 }
 
 // minRSAKeySize is OpenSSH's SSH_RSA_MINIMUM_MODULUS_SIZE.
@@ -101,7 +106,7 @@ func checkRSAKeySize(pk ssh.PublicKey) error {
 	if isNilKey(pk) {
 		return nil
 	}
-	if err := checkCryptoKey(pk); err != nil {
+	if err := checkPlainKey(pk); err != nil {
 		return err
 	}
 	if pk.Type() != ssh.KeyAlgoRSA {
@@ -205,7 +210,7 @@ func PlainPublicKeyBlob(pk ssh.PublicKey) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return pk.Marshal(), nil
+	return labelledKeyBlob(pk)
 }
 
 // ParsePublicKeyLine parses a string like "[type] <data> [comment ...]" similar
@@ -287,7 +292,7 @@ func certificateSigned(pk ssh.PublicKey) error {
 // result is empty for a key that cannot be encoded, as in PublicKeyEqual.
 func PublicKeyString(pk ssh.PublicKey) string {
 	pk, err := encodable(pk)
-	if err != nil {
+	if err != nil || checkKeyLabel(pk) != nil {
 		return ""
 	}
 	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pk)))
@@ -305,7 +310,7 @@ type PublicKeyInfo struct {
 // that cannot be encoded, as in PublicKeyEqual.
 func NewPublicKeyInfo(pk ssh.PublicKey) PublicKeyInfo {
 	pk, err := encodable(pk)
-	if err != nil {
+	if err != nil || checkKeyLabel(pk) != nil {
 		return PublicKeyInfo{}
 	}
 	return PublicKeyInfo{

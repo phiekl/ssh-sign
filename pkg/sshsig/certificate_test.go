@@ -363,7 +363,7 @@ func malformedKeys(t *testing.T) map[string]struct {
 			newCert(func(c *ssh.Certificate) { c.SignatureKey = nil }), "certificate signature is missing",
 		},
 		"DSA key": {
-			newCert(func(c *ssh.Certificate) { c.Key = wrappedKey{format: "ssh-dss"} }),
+			newCert(func(c *ssh.Certificate) { c.Key = newDSASigner(t).PublicKey() }),
 			`unsupported certificate key type "ssh-dss"`,
 		},
 		"certificate as key": {
@@ -454,6 +454,129 @@ func TestMalformedKeysHaveNoEncoding(t *testing.T) {
 				t.Errorf("AgentSigner() error = %v", err)
 			}
 			if _, err := AgentSignerByFingerprint(nil, nil, a, ssh.FingerprintSHA256(plain.PublicKey())); err != nil {
+				t.Errorf("AgentSignerByFingerprint() error = %v", err)
+			}
+		})
+	}
+}
+
+// An agent's key names its type twice, and a caller's own key type can name
+// another type than the key it wraps. A Go caller can make the two differ.
+func TestKeysMustNameTheirType(t *testing.T) {
+	signer, ca := newSigner(t), newSigner(t)
+	pk := signer.PublicKey()
+	issue := func(subject, authority ssh.PublicKey) *ssh.Certificate {
+		cert := &ssh.Certificate{
+			Key: subject, CertType: ssh.UserCert,
+			ValidPrincipals: []string{"alice@example.com"}, ValidBefore: ssh.CertTimeInfinity,
+		}
+		if err := cert.SignCert(rand.Reader, certificateTestSigner{ca, authority}); err != nil {
+			t.Fatal(err)
+		}
+		return cert
+	}
+	labelled := func(keyType string, pk ssh.PublicKey) *agent.Key {
+		return &agent.Key{Format: keyType, Blob: pk.Marshal()}
+	}
+	custom := func(keyType string, pk ssh.PublicKey) ssh.PublicKey {
+		return sshtest.CustomKey{
+			PublicKey: pk, KeyType: keyType, CryptoKey: signer.PublicKey().(ssh.CryptoPublicKey).CryptoPublicKey(),
+		}
+	}
+	cert := issue(pk, ca.PublicKey())
+	mldsa87, err := ParsePublicKeyLine(readTestdata(t, "mldsa87-p384-cert.pub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const mismatch = "key type %q does not match its encoding %q"
+	for name, tt := range map[string]struct {
+		pk                ssh.PublicKey
+		prefix            string
+		keyType, encoding string
+	}{
+		"certificate as another certificate": {
+			labelled(ssh.CertAlgoRSAv01, cert), "", ssh.CertAlgoRSAv01, ssh.CertAlgoED25519v01,
+		},
+		"ML-DSA-87 certificate as another certificate": {
+			labelled(ssh.CertAlgoRSAv01, mldsa87), "", ssh.CertAlgoRSAv01, KeyAlgoMLDSA87P384 + hybridCertSuffix,
+		},
+		"certificate as a plain key": {
+			labelled(ssh.KeyAlgoED25519, cert), "", ssh.KeyAlgoED25519, ssh.CertAlgoED25519v01,
+		},
+		"plain key as a certificate": {
+			labelled(ssh.CertAlgoED25519v01, pk), "", ssh.CertAlgoED25519v01, ssh.KeyAlgoED25519,
+		},
+		"plain key as another key": {
+			labelled(ssh.KeyAlgoECDSA256, pk), "", ssh.KeyAlgoECDSA256, ssh.KeyAlgoED25519,
+		},
+		"certificate subject": {
+			issue(labelled(ssh.KeyAlgoECDSA256, pk), ca.PublicKey()),
+			"certificate key: ", ssh.KeyAlgoECDSA256, ssh.KeyAlgoED25519,
+		},
+		"CA key": {
+			issue(pk, labelled(ssh.KeyAlgoECDSA256, ca.PublicKey())),
+			"certificate CA key: ", ssh.KeyAlgoECDSA256, ssh.KeyAlgoED25519,
+		},
+		"custom key as another key": {
+			custom(ssh.KeyAlgoECDSA256, pk), "", ssh.KeyAlgoECDSA256, ssh.KeyAlgoED25519,
+		},
+		"custom key as a certificate": {
+			custom(ssh.CertAlgoED25519v01, pk), "", ssh.CertAlgoED25519v01, ssh.KeyAlgoED25519,
+		},
+		"custom certificate as another certificate": {
+			custom(ssh.CertAlgoRSAv01, cert), "", ssh.CertAlgoRSAv01, ssh.CertAlgoED25519v01,
+		},
+		"custom certificate as a plain key": {
+			custom(ssh.KeyAlgoED25519, cert), "", ssh.KeyAlgoED25519, ssh.CertAlgoED25519v01,
+		},
+		"custom certificate subject": {
+			issue(custom(ssh.KeyAlgoECDSA256, pk), ca.PublicKey()),
+			"certificate key: ", ssh.KeyAlgoECDSA256, ssh.KeyAlgoED25519,
+		},
+		"custom CA key": {
+			issue(pk, custom(ssh.KeyAlgoECDSA256, ca.PublicKey())),
+			"certificate CA key: ", ssh.KeyAlgoECDSA256, ssh.KeyAlgoED25519,
+		},
+	} {
+		want := tt.prefix + fmt.Sprintf(mismatch, tt.keyType, tt.encoding)
+		for call, check := range map[string]func() error{
+			"AsCertificate":             func() error { _, err := AsCertificate(tt.pk); return err },
+			"CertificateSignatureValid": func() error { return CertificateSignatureValid(tt.pk) },
+			"SignatureCreate": func() error {
+				_, err := SignatureCreate(certificateTestSigner{signer, tt.pk}, "file", strings.NewReader(goldenData))
+				return err
+			},
+			"SignatureVerify": func() error {
+				sig, err := SignatureCreate(signer, "file", strings.NewReader(goldenData))
+				if err != nil {
+					t.Fatal(err)
+				}
+				sig.PublicKey = tt.pk
+				return SignatureVerify(strings.NewReader(goldenData), sig)
+			},
+		} {
+			t.Run(name+"/"+call, func(t *testing.T) {
+				if err := check(); err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("%s() error = %v, want it to contain %q", call, err, want)
+				}
+			})
+		}
+		t.Run(name+"/encoding", func(t *testing.T) {
+			if PublicKeyEqual(tt.pk, tt.pk) || PublicKeyMatcher(tt.pk)(pk) {
+				t.Error("the key equals another, want no match")
+			}
+			if got := PublicKeyString(tt.pk); got != "" {
+				t.Errorf("PublicKeyString() = %q, want an empty string", got)
+			}
+			if got := NewPublicKeyInfo(tt.pk); got != (PublicKeyInfo{}) {
+				t.Errorf("NewPublicKeyInfo() = %+v, want an empty value", got)
+			}
+			if got := OpenSSHFingerprint(tt.pk); got != "" {
+				t.Errorf("OpenSSHFingerprint() = %q, want an empty string", got)
+			}
+			// The certificates here certify pk, which an agent can list too.
+			a := listedAgent{signers: []ssh.Signer{certificateTestSigner{signer, tt.pk}, signer}}
+			if _, err := AgentSignerByFingerprint(nil, nil, a, ssh.FingerprintSHA256(pk)); err != nil {
 				t.Errorf("AgentSignerByFingerprint() error = %v", err)
 			}
 		})

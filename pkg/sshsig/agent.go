@@ -139,6 +139,9 @@ func OpenSSHFingerprint(pk ssh.PublicKey) string {
 	if cert, err := unwrapCertificate(pk); err == nil && cert != nil {
 		pk = cert.Key
 	}
+	if checkKeyLabel(pk) != nil {
+		return ""
+	}
 	return ssh.FingerprintSHA256(pk)
 }
 

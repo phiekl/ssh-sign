@@ -55,6 +55,15 @@ Signing, `CheckKeyType`, `AgentSigner` and `AgentSignerByFingerprint` also
 refuse a certificate without a CA signature, as reading a signature made with it
 would fail. `TestAgentOffersAnUnsignedCertificate` checks both agent lookups.
 
+An `*agent.Key` names its type in `Format` and in its encoding. A caller's own
+key type can also return another `Type` than its encoding names. A key where the
+two differ also counts as a key without an encoding. `SignatureCreate` and
+`SignatureVerify` refuse it, and `MatchEntry` finds no entry for it.
+`CheckKeyType` reads only `Type`. The key types of `x/crypto` always name their
+type. The check skips them, as encoding every listed key once more would slow
+down lookups in long lists. `TestKeysMustNameTheirType` checks plain keys,
+certificates, certificate subjects and CA keys.
+
 An `*agent.Key` can be the key of a signature, the subject of a certificate or
 its CA key, which is where `ssh.Certificate.SignCert` keeps the key of an
 agent's signer. Its own `Verify` fails for `ssh-mldsa87-p384`, which `x/crypto`

@@ -171,10 +171,18 @@ func checkSubjectKey(pk ssh.PublicKey) error {
 	if isNilKey(pk) {
 		return errors.New("certificate has no key")
 	}
-	if err := checkCryptoKey(pk); err != nil {
+	if err := checkPlainKey(pk); err != nil {
 		return fmt.Errorf("certificate key: %w", err)
 	}
 	return nil
+}
+
+// checkPlainKey refuses a key that checkCryptoKey or checkKeyLabel refuses.
+func checkPlainKey(pk ssh.PublicKey) error {
+	if err := checkCryptoKey(pk); err != nil {
+		return err
+	}
+	return checkKeyLabel(pk)
 }
 
 // checkCryptoKey refuses the keys that x/crypto panics for when it names or
@@ -210,6 +218,50 @@ func checkCryptoKey(pk ssh.PublicKey) error {
 		}
 	}
 	return nil
+}
+
+// sshPackage is the import path of x/crypto's own key types.
+var sshPackage = reflect.TypeFor[ssh.Certificate]().PkgPath()
+
+// namesItsType reports whether the encoding of pk always names its Type, which
+// holds for x/crypto's own keys. A caller's type can wrap one and name another.
+func namesItsType(pk ssh.PublicKey) bool {
+	t := reflect.TypeOf(pk)
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t.PkgPath() == sshPackage
+}
+
+// checkKeyLabel refuses a key whose encoding names another type than its Type,
+// as an agent.Key or a caller's own key type can. It does not encode the keys
+// that namesItsType accepts.
+func checkKeyLabel(pk ssh.PublicKey) error {
+	if namesItsType(pk) {
+		return nil
+	}
+	_, err := labelledKeyBlob(pk)
+	return err
+}
+
+// labelledKeyBlob is pk.Marshal with the check that checkKeyLabel makes.
+func labelledKeyBlob(pk ssh.PublicKey) ([]byte, error) {
+	blob := pk.Marshal()
+	if namesItsType(pk) {
+		return blob, nil
+	}
+	var wire struct {
+		Name string
+		Rest []byte `ssh:"rest"`
+	}
+	if err := ssh.Unmarshal(blob, &wire); err != nil {
+		return nil, err
+	}
+	if keyType := pk.Type(); wire.Name != keyType {
+		return nil, fmt.Errorf("key type %s does not match its encoding %s",
+			QuoteToken(keyType), QuoteToken(wire.Name))
+	}
+	return blob, nil
 }
 
 // encodable returns pk in a form whose Type and Marshal do not panic, as those
@@ -306,7 +358,7 @@ func checkCertificateKeys(cert *ssh.Certificate) error {
 		if isNilKey(ca) {
 			return errors.New("certificate signature is missing")
 		}
-		if err := checkCryptoKey(ca); err != nil {
+		if err := checkPlainKey(ca); err != nil {
 			return fmt.Errorf("certificate CA key: %w", err)
 		}
 		if !isCertificateType(ca.Type()) {
@@ -388,9 +440,12 @@ func AsCertificate(pk ssh.PublicKey) (*Certificate, error) {
 			return nil, err
 		}
 		if !isCertificateType(pk.Type()) {
-			return nil, nil
+			return nil, checkKeyLabel(pk)
 		}
-		blob = pk.Marshal()
+		var err error
+		if blob, err = labelledKeyBlob(pk); err != nil {
+			return nil, fmt.Errorf("certificate is unparseable: %w", boundedError(err))
+		}
 	}
 	parsed, err := parseKeyBlob(blob)
 	if err != nil {
@@ -420,14 +475,17 @@ func CertificateDetails(pk ssh.PublicKey) (*ssh.Certificate, error) {
 		}
 		return cert, nil
 	}
-	if !isCertificateType(pk.Type()) {
-		return nil, nil
-	}
 	if key, ok := pk.(*Certificate); ok {
 		return cloneCertificate(key.cert)
 	}
-	blob := bytes.Clone(pk.Marshal())
-	parsed, err := parsePublicKeyBlob(blob)
+	if !isCertificateType(pk.Type()) {
+		return nil, checkKeyLabel(pk)
+	}
+	blob, err := labelledKeyBlob(pk)
+	if err != nil {
+		return nil, fmt.Errorf("certificate is unparseable: %w", boundedError(err))
+	}
+	parsed, err := parsePublicKeyBlob(bytes.Clone(blob))
 	if err != nil {
 		return nil, fmt.Errorf("certificate is unparseable: %w", boundedError(err))
 	}
