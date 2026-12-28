@@ -32,6 +32,29 @@ it. Callers can read its type and encoding through `sshsig.AsCertificate` or
 signing with one, and `TestAgentOffersACertificateXCryptoCannotName` checks
 looking up keys in an agent that lists one.
 
+A Go caller can pass a key that parsing never returns. It can be a nil key or an
+interface that holds a nil pointer, such as a nil `*agent.Key`. It can be an
+`*ssh.Certificate` that lacks its subject or CA key, has a certificate in place
+of one of them, or has a subject key of an unsupported type. It can also be a
+key for which `Type` or `Marshal` in `x/crypto` panics. These are an ECDSA key
+whose point is not on its curve or whose curve is not P-256, P-384 or P-521, an
+RSA key without a modulus and an empty ML-DSA or hybrid key. A caller can turn a
+valid key into one of them through its `CryptoPublicKey`. A caller's own key
+type can also return a nil pointer there.
+
+Functions that return an error reject a key they cannot use. The others treat it
+as a key without an encoding. `PublicKeyEqual` never matches it, and
+`PublicKeyString`, `NewPublicKeyInfo` and `OpenSSHFingerprint` return an empty
+value. An agent that lists such a key can still offer its other keys, including
+the plain key of a certificate whose CA key is invalid. `Marshal` and `Armor` in
+`pkg/sshsig` panic, as they cannot return an error and need a complete
+signature. `TestMalformedKeysGiveErrors` and `TestMalformedKeysHaveNoEncoding`
+check these cases.
+
+Signing, `CheckKeyType`, `AgentSigner` and `AgentSignerByFingerprint` also
+refuse a certificate without a CA signature, as reading a signature made with it
+would fail. `TestAgentOffersAnUnsignedCertificate` checks both agent lookups.
+
 ## Differences from ssh-keygen
 
 Allowed signers files are parsed more strictly, as listed in

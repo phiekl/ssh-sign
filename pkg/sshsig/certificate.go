@@ -6,8 +6,14 @@ package sshsig
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/mldsa"
+	"crypto/rsa"
+	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -27,7 +33,8 @@ func isCertificateType(keyType string) bool {
 
 // CertificateValidAt requires a user certificate with a valid CA signature,
 // valid at the given time, with ValidAfter inclusive and ValidBefore exclusive.
-// Plain keys are ignored. It does not check the certificate principals.
+// Plain keys are ignored, as is a nil *ssh.Certificate. It does not check the
+// certificate principals.
 func CertificateValidAt(pk ssh.PublicKey, at time.Time) error {
 	cert, err := signedCertificate(pk)
 	if err != nil || cert == nil {
@@ -60,8 +67,11 @@ func CertificateSignatureValid(pk ssh.PublicKey) error {
 }
 
 func signedCertificate(pk ssh.PublicKey) (*ssh.Certificate, error) {
-	if pk == nil {
-		return nil, fmt.Errorf("a public key is required")
+	if cert, ok := pk.(*ssh.Certificate); ok && cert == nil {
+		return nil, nil
+	}
+	if err := checkPublicKey(pk); err != nil {
+		return nil, err
 	}
 	if key, ok := pk.(*Certificate); ok {
 		return key.cert, key.signatureValid()
@@ -119,31 +129,110 @@ func (k *encodedMLDSACertificate) Type() string { return k.Key.Type() + hybridCe
 
 func (k *encodedMLDSACertificate) Marshal() []byte { return bytes.Clone(k.blob) }
 
-// encodable wraps a concrete ML-DSA certificate, whose Type and Marshal panic.
-func encodable(pk ssh.PublicKey) ssh.PublicKey {
-	cert, ok := pk.(*ssh.Certificate)
-	if !ok || cert == nil {
-		return pk
+// isNilKey reports whether pk is nil or holds a nil pointer, such as a nil
+// *agent.Key, whose methods panic.
+func isNilKey(pk ssh.PublicKey) bool {
+	if pk == nil {
+		return true
 	}
-	if cert.Key == nil || !isHybridKeyType(cert.Key.Type()) {
-		return pk
+	v := reflect.ValueOf(pk)
+	return v.Kind() == reflect.Pointer && v.IsNil()
+}
+
+// checkPublicKey refuses a key that parsing never returns and whose Type or
+// Marshal can panic. This is a nil key, a key that cannot be encoded, or a
+// certificate without a plain subject key. Encoding a certificate also needs
+// checkCertificateKeys.
+func checkPublicKey(pk ssh.PublicKey) error {
+	switch key := pk.(type) {
+	case *Certificate:
+		// Its keys were parsed.
+		if key == nil || key.cert == nil {
+			return errors.New("certificate has no key")
+		}
+		return nil
+	case *ssh.Certificate:
+		if key == nil {
+			return errors.New("certificate has no key")
+		}
+		return checkSubjectKey(key.Key)
+	}
+	if isNilKey(pk) {
+		return errors.New("a public key is required")
+	}
+	return checkCryptoKey(pk)
+}
+
+func checkSubjectKey(pk ssh.PublicKey) error {
+	switch pk.(type) {
+	case *ssh.Certificate, *Certificate:
+		return errors.New("certificate key is a certificate")
+	}
+	if isNilKey(pk) {
+		return errors.New("certificate has no key")
+	}
+	if err := checkCryptoKey(pk); err != nil {
+		return fmt.Errorf("certificate key: %w", err)
+	}
+	return nil
+}
+
+// checkCryptoKey refuses the keys that x/crypto panics for when it names or
+// encodes them. These are a nil or empty key, an RSA key without a modulus, and
+// an ECDSA key whose point is not on its curve or whose curve has no SSH name.
+// A caller can create one, or change a valid key through its CryptoPublicKey.
+func checkCryptoKey(pk ssh.PublicKey) error {
+	key, ok := pk.(ssh.CryptoPublicKey)
+	if !ok {
+		return nil
+	}
+	switch key := key.CryptoPublicKey().(type) {
+	case *ecdsa.PublicKey:
+		//lint:ignore SA1019 Bytes panics for a nil coordinate.
+		if key == nil || key.X == nil || key.Y == nil {
+			return errors.New("invalid ECDSA key")
+		}
+		switch key.Curve {
+		case elliptic.P256(), elliptic.P384(), elliptic.P521():
+		default:
+			return errors.New("invalid ECDSA key: unsupported curve")
+		}
+		if _, err := key.Bytes(); err != nil {
+			return fmt.Errorf("invalid ECDSA key: %w", err)
+		}
+	case *rsa.PublicKey:
+		if key == nil || key.N == nil {
+			return errors.New("invalid RSA key")
+		}
+	case *mldsa.PublicKey, *ssh.CompositePublicKey:
+		if v := reflect.ValueOf(key); v.IsNil() || v.Elem().IsZero() {
+			return errors.New("invalid ML-DSA key")
+		}
+	}
+	return nil
+}
+
+// encodable returns pk in a form whose Type and Marshal do not panic, as those
+// of a certificate do when it is incomplete or x/crypto cannot name its key.
+func encodable(pk ssh.PublicKey) (ssh.PublicKey, error) {
+	if err := checkPublicKey(pk); err != nil {
+		return nil, err
+	}
+	cert, ok := pk.(*ssh.Certificate)
+	if !ok {
+		return pk, nil
+	}
+	if err := checkCertificateKeys(cert); err != nil {
+		return nil, err
+	}
+	if !isHybridKeyType(cert.Key.Type()) {
+		return pk, nil
 	}
 	blob, err := marshalMLDSACertificate(cert)
 	if err != nil {
-		return pk
+		return nil, fmt.Errorf("encoding certificate: %w", err)
 	}
-	return &encodedMLDSACertificate{Certificate: cert, blob: blob}
-}
-
-// marshalCertificate is ssh.Certificate.Marshal, extended to ML-DSA subjects.
-func marshalCertificate(cert *ssh.Certificate) ([]byte, error) {
-	switch {
-	case cert.Key == nil:
-		return nil, fmt.Errorf("certificate has no key")
-	case isHybridKeyType(cert.Key.Type()):
-		return marshalMLDSACertificate(cert)
-	}
-	return cert.Marshal(), nil
+	return &encodedMLDSACertificate{Certificate: cert, blob: blob}, nil
 }
 
 // parseKeyBlob parses a public key and keeps the encoding of a certificate.
@@ -198,16 +287,42 @@ func CertificatePrincipals(cert *ssh.Certificate) []string {
 	return principals
 }
 
-// checkCertificateKeys validates the fields needed to encode and verify cert.
+// checkCertificateKeys validates the keys needed to encode cert.
 func checkCertificateKeys(cert *ssh.Certificate) error {
-	if cert.Key == nil {
-		return fmt.Errorf("certificate has no key")
+	if err := checkPublicKey(cert); err != nil {
+		return err
 	}
-	if cert.Signature == nil || cert.SignatureKey == nil {
-		return fmt.Errorf("certificate signature is missing")
+	switch keyType := cert.Key.Type(); keyType {
+	case ssh.KeyAlgoMLDSA44, ssh.KeyAlgoMLDSA65, ssh.KeyAlgoMLDSA87:
+		// x/crypto can encode these, although parsing refuses them.
+	default:
+		if !supportedKeyTypes[keyType] {
+			return fmt.Errorf("unsupported certificate key type %s", QuoteToken(keyType))
+		}
 	}
-	if _, ok := cert.SignatureKey.(*ssh.Certificate); ok || isCertificateType(cert.SignatureKey.Type()) {
-		return fmt.Errorf("certificate signature key is a certificate")
+	switch ca := cert.SignatureKey.(type) {
+	case *ssh.Certificate, *Certificate:
+	default:
+		if isNilKey(ca) {
+			return errors.New("certificate signature is missing")
+		}
+		if err := checkCryptoKey(ca); err != nil {
+			return fmt.Errorf("certificate CA key: %w", err)
+		}
+		if !isCertificateType(ca.Type()) {
+			return nil
+		}
+	}
+	return errors.New("certificate signature key is a certificate")
+}
+
+// checkCertificateSigned validates the fields needed to verify cert.
+func checkCertificateSigned(cert *ssh.Certificate) error {
+	if err := checkCertificateKeys(cert); err != nil {
+		return err
+	}
+	if cert.Signature == nil {
+		return errors.New("certificate signature is missing")
 	}
 	return nil
 }
@@ -216,7 +331,7 @@ func checkCertificateKeys(cert *ssh.Certificate) error {
 // cert, as ssh-keygen does when parsing a certificate. ssh.CertChecker would
 // also reject critical options.
 func certificateSignatureValid(pk ssh.PublicKey, cert *ssh.Certificate) error {
-	if err := checkCertificateKeys(cert); err != nil {
+	if err := checkCertificateSigned(cert); err != nil {
 		return err
 	}
 	// OpenSSH decodes the subject key before the CA key.
@@ -229,7 +344,11 @@ func certificateSignatureValid(pk ssh.PublicKey, cert *ssh.Certificate) error {
 	if err := checkCAKeySize(cert); err != nil {
 		return err
 	}
-	blob := encodable(pk).Marshal()
+	encoded, err := encodable(pk)
+	if err != nil {
+		return err
+	}
+	blob := encoded.Marshal()
 	// The signature is the last field. Its encoding is canonical, since the
 	// parser rejects trailing data within it.
 	sigField := ssh.Marshal(struct{ Signature []byte }{ssh.Marshal(cert.Signature)})
@@ -254,16 +373,21 @@ func AsCertificate(pk ssh.PublicKey) (*Certificate, error) {
 		if key == nil {
 			return nil, nil
 		}
-		if err := checkCertificateKeys(key); err != nil {
+		if err := checkCertificateSigned(key); err != nil {
 			return nil, err
 		}
-		var err error
-		blob, err = marshalCertificate(key)
+		encoded, err := encodable(key)
 		if err != nil {
 			return nil, err
 		}
+		blob = encoded.Marshal()
+	case nil:
+		return nil, nil
 	default:
-		if pk == nil || !isCertificateType(pk.Type()) {
+		if err := checkPublicKey(pk); err != nil {
+			return nil, err
+		}
+		if !isCertificateType(pk.Type()) {
 			return nil, nil
 		}
 		blob = pk.Marshal()
@@ -282,19 +406,21 @@ func AsCertificate(pk ssh.PublicKey) (*Certificate, error) {
 // of the certificate another public key holds. It returns nil for plain keys.
 // For ML-DSA subjects, use the immutable Certificate for Type and Marshal.
 func CertificateDetails(pk ssh.PublicKey) (*ssh.Certificate, error) {
-	if cert, ok := pk.(*ssh.Certificate); ok {
+	cert, ok := pk.(*ssh.Certificate)
+	if pk == nil || ok && cert == nil {
+		return nil, nil
+	}
+	if err := checkPublicKey(pk); err != nil {
+		return nil, err
+	}
+	if ok {
 		// Parsing applies these checks to the other certificates.
-		if cert != nil {
-			if cert.Key == nil {
-				return nil, fmt.Errorf("certificate has no key")
-			}
-			if err := checkCertificateFields(cert); err != nil {
-				return nil, err
-			}
+		if err := checkCertificateFields(cert); err != nil {
+			return nil, err
 		}
 		return cert, nil
 	}
-	if pk == nil || !isCertificateType(pk.Type()) {
+	if !isCertificateType(pk.Type()) {
 		return nil, nil
 	}
 	if key, ok := pk.(*Certificate); ok {
@@ -305,7 +431,6 @@ func CertificateDetails(pk ssh.PublicKey) (*ssh.Certificate, error) {
 	if err != nil {
 		return nil, fmt.Errorf("certificate is unparseable: %w", boundedError(err))
 	}
-	var cert *ssh.Certificate
 	switch key := parsed.(type) {
 	case *ssh.Certificate:
 		cert = key
@@ -351,8 +476,14 @@ func cloneCertificate(cert *ssh.Certificate) (*ssh.Certificate, error) {
 func unwrapCertificate(pk ssh.PublicKey) (*ssh.Certificate, error) {
 	switch key := pk.(type) {
 	case *ssh.Certificate:
+		if err := checkPublicKey(key); err != nil {
+			return nil, err
+		}
 		return key, nil
 	case *Certificate:
+		if err := checkPublicKey(key); err != nil {
+			return nil, err
+		}
 		return key.cert, nil
 	case *encodedMLDSACertificate:
 		return key.Certificate, nil

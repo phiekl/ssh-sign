@@ -82,7 +82,7 @@ func (h HashAlgorithm) hash() (hash.Hash, error) {
 }
 
 // Signature is a parsed SSHSIG signature. Sign and ParseSignature produce
-// fully populated ones; Marshal and Armor expect nothing less.
+// fully populated ones; Marshal and Armor panic on anything less.
 type Signature struct {
 	Version       uint32
 	PublicKey     ssh.PublicKey
@@ -295,7 +295,13 @@ type SecurityKeyFields struct {
 // nil for any other key type, which carries nothing there. An error means the
 // fields are malformed, which also makes the signature unverifiable.
 func (s *Signature) SecurityKeyFields() (*SecurityKeyFields, error) {
-	if s.Signature == nil || !isSecurityKey(publicKeyType(s.PublicKey)) {
+	if s.Signature == nil {
+		return nil, nil
+	}
+	if err := checkPublicKey(s.PublicKey); err != nil {
+		return nil, err
+	}
+	if !isSecurityKey(publicKeyType(s.PublicKey)) {
 		return nil, nil
 	}
 	var fields SecurityKeyFields
@@ -335,9 +341,14 @@ func validateSignatureFormat(pk ssh.PublicKey, format string) error {
 
 // Marshal renders the signature in the signature file format.
 func Marshal(sig *Signature) []byte {
+	pk, err := encodable(sig.PublicKey)
+	if err != nil {
+		// An error cannot be returned, and the file would be unreadable.
+		panic("sshsig: encoding signature: " + err.Error())
+	}
 	wire := signatureWire{
 		Version:       sig.Version,
-		PublicKey:     string(encodable(sig.PublicKey).Marshal()),
+		PublicKey:     string(pk.Marshal()),
 		Namespace:     sig.Namespace,
 		Reserved:      sig.Reserved,
 		HashAlgorithm: string(sig.HashAlgorithm),

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+	"pxy.se/go/ssh-sign/pkg/sshsig"
 )
 
 func krlDocument(sections ...[]byte) []byte {
@@ -211,10 +212,25 @@ func TestParseBytesDoesNotRetainInput(t *testing.T) {
 	}
 }
 
-func TestRevokedFailsOnAConcreteCertificateWithoutAKey(t *testing.T) {
-	var l List
-	if _, _, err := l.Revoked(&ssh.Certificate{}); err == nil || err.Error() != "certificate has no key" {
-		t.Errorf("Revoked() error = %v, want a missing key error", err)
+func TestRevokedFailsOnACertificateWithoutAPlainKey(t *testing.T) {
+	ca := newSigner(t)
+	nested := issue(t, ca, ca.PublicKey())
+	nested.Key = issue(t, ca, ca.PublicKey())
+	for name, tt := range map[string]struct {
+		pk      ssh.PublicKey
+		wantErr string
+	}{
+		"no key":                  {&ssh.Certificate{}, "certificate has no key"},
+		"nil *ssh.Certificate":    {(*ssh.Certificate)(nil), "certificate has no key"},
+		"nil *sshsig.Certificate": {(*sshsig.Certificate)(nil), "certificate has no key"},
+		"certificate as key":      {nested, "certificate key is a certificate"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var l List
+			if _, _, err := l.Revoked(tt.pk); err == nil || err.Error() != tt.wantErr {
+				t.Errorf("Revoked() error = %v, want %q", err, tt.wantErr)
+			}
+		})
 	}
 }
 

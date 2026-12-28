@@ -83,6 +83,10 @@ func (f *File) MatchEntryRestrictingNamespace(
 func (f *File) matchEntry(
 	pk ssh.PublicKey, principal, ns string, ts time.Time, mode namespaceMode,
 ) (*Entry, bool, error) {
+	// A caller's certificate may be incomplete, and then has no encoding.
+	if err := sshsig.CheckKeyType(pk); err != nil {
+		return nil, false, err
+	}
 	var errs []string
 	var candidates, namespaceMatches, namespaceMismatches int
 	// First usable fallback for namespaceRequired.

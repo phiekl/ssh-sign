@@ -15,23 +15,34 @@ import (
 	"pxy.se/go/ssh-sign/internal/helper"
 )
 
-// PublicKeyEqual checks if two public keys are the same.
+// PublicKeyEqual checks if two public keys are the same. A key that cannot be
+// encoded, such as a nil key or an incomplete certificate, equals no key.
 func PublicKeyEqual(pk1, pk2 ssh.PublicKey) bool {
-	return bytes.Equal(publicKeyEncoding(pk1), publicKeyEncoding(pk2))
+	return equalEncodings(publicKeyEncoding(pk1), publicKeyEncoding(pk2))
 }
 
 // PublicKeyMatcher captures pk's encoding for comparisons with multiple keys.
+// It compares them as PublicKeyEqual does.
 func PublicKeyMatcher(pk ssh.PublicKey) func(ssh.PublicKey) bool {
 	// Marshal may return the key's own bytes, as agent.Key does.
 	blob := bytes.Clone(publicKeyEncoding(pk))
 	return func(other ssh.PublicKey) bool {
-		return bytes.Equal(blob, publicKeyEncoding(other))
+		return equalEncodings(blob, publicKeyEncoding(other))
 	}
 }
 
-// publicKeyEncoding may return shared bytes. Its callers must not mutate them.
+// equalEncodings never matches two keys that both lack an encoding.
+func equalEncodings(a, b []byte) bool {
+	return len(a) != 0 && bytes.Equal(a, b)
+}
+
+// publicKeyEncoding returns nil for a key that cannot be encoded. It may return
+// shared bytes. Its callers must not mutate them.
 func publicKeyEncoding(pk ssh.PublicKey) []byte {
-	pk = encodable(pk)
+	pk, err := encodable(pk)
+	if err != nil {
+		return nil
+	}
 	if key, ok := pk.(*Certificate); ok {
 		return key.blob
 	}
@@ -82,7 +93,18 @@ func checkCAKeySize(cert *ssh.Certificate) error {
 }
 
 func checkRSAKeySize(pk ssh.PublicKey) error {
-	if pk == nil || pk.Type() != ssh.KeyAlgoRSA {
+	switch pk.(type) {
+	case *ssh.Certificate, *Certificate:
+		// The Type of an incomplete certificate can panic.
+		return nil
+	}
+	if isNilKey(pk) {
+		return nil
+	}
+	if err := checkCryptoKey(pk); err != nil {
+		return err
+	}
+	if pk.Type() != ssh.KeyAlgoRSA {
 		return nil
 	}
 	return checkRSABlob(pk.Marshal())
@@ -166,6 +188,9 @@ func checkRSAModulusSize(n *big.Int) error {
 
 // PlainPublicKeyBlob returns the wire form of pk or of its certificate subject.
 func PlainPublicKeyBlob(pk ssh.PublicKey) ([]byte, error) {
+	if err := checkPublicKey(pk); err != nil {
+		return nil, err
+	}
 	if key, ok := pk.(*Certificate); ok {
 		return key.cert.Key.Marshal(), nil
 	}
@@ -175,9 +200,6 @@ func PlainPublicKeyBlob(pk ssh.PublicKey) ([]byte, error) {
 	}
 	if cert != nil {
 		pk = cert.Key
-	}
-	if pk == nil {
-		return nil, fmt.Errorf("a public key is required")
 	}
 	pk, err = normalizeSecurityKeyApplication(pk)
 	if err != nil {
@@ -261,9 +283,14 @@ func certificateSigned(pk ssh.PublicKey) error {
 	return nil
 }
 
-// PublicKeyString converts a public key to its authorized_keys format.
+// PublicKeyString converts a public key to its authorized_keys format. The
+// result is empty for a key that cannot be encoded, as in PublicKeyEqual.
 func PublicKeyString(pk ssh.PublicKey) string {
-	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(encodable(pk))))
+	pk, err := encodable(pk)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pk)))
 }
 
 // PublicKeyInfo is a human-readable representation of a ssh.PublicKey.
@@ -274,9 +301,13 @@ type PublicKeyInfo struct {
 	Application *string `json:"application,omitempty"`
 }
 
-// NewPublicKeyInfo populates a new PublicKeyInfo.
+// NewPublicKeyInfo populates a new PublicKeyInfo. The result is empty for a key
+// that cannot be encoded, as in PublicKeyEqual.
 func NewPublicKeyInfo(pk ssh.PublicKey) PublicKeyInfo {
-	pk = encodable(pk)
+	pk, err := encodable(pk)
+	if err != nil {
+		return PublicKeyInfo{}
+	}
 	return PublicKeyInfo{
 		Format:      pk.Type(),
 		Blob:        base64.StdEncoding.EncodeToString(pk.Marshal()),

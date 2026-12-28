@@ -264,10 +264,11 @@ func issueMLDSACertificate(t *testing.T, signer ssh.Signer, principals ...string
 	ca := newSigner(t)
 	cert := &ssh.Certificate{Key: subject, CertType: ssh.UserCert, ValidBefore: ssh.CertTimeInfinity,
 		ValidPrincipals: principals, SignatureKey: ca.PublicKey()}
-	unsigned, err := marshalMLDSACertificate(cert)
+	encoded, err := encodable(cert)
 	if err != nil {
 		t.Fatal(err)
 	}
+	unsigned := encoded.Marshal()
 	// Drop the empty signature field.
 	if cert.Signature, err = ca.Sign(rand.Reader, unsigned[:len(unsigned)-4]); err != nil {
 		t.Fatal(err)

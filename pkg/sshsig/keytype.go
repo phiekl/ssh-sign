@@ -70,6 +70,9 @@ var openSSHKeyNames = map[string]string{
 // OpenSSHKeyName returns the name ssh-keygen prints for the type of pk, such
 // as ED25519 or RSA-CERT.
 func OpenSSHKeyName(pk ssh.PublicKey) string {
+	if checkPublicKey(pk) != nil {
+		return "UNKNOWN"
+	}
 	keyType, suffix := "", ""
 	if cert, err := unwrapCertificate(pk); err == nil && cert != nil {
 		keyType, suffix = cert.Key.Type(), "-CERT"
@@ -136,9 +139,17 @@ func (k *dsaKey) Verify([]byte, *ssh.Signature) error {
 }
 
 // CheckKeyType refuses a DSA key, which this package parses and OpenSSH no
-// longer reads. Parsing already refuses certificates of and from one.
+// longer reads. Parsing already refuses certificates of and from one. It also
+// refuses a nil key and a certificate that cannot be encoded or has no CA
+// signature.
 func CheckKeyType(pk ssh.PublicKey) error {
-	if keyType := encodable(pk).Type(); keyType == ssh.InsecureKeyAlgoDSA {
+	if err := checkPublicKey(pk); err != nil {
+		return err
+	}
+	if cert, ok := pk.(*ssh.Certificate); ok {
+		return checkCertificateSigned(cert)
+	}
+	if keyType := pk.Type(); keyType == ssh.InsecureKeyAlgoDSA {
 		return &unknownKeyTypeError{keyType}
 	}
 	return nil

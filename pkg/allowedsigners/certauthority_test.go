@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 	"pxy.se/go/ssh-sign/internal/sshtest"
 	"pxy.se/go/ssh-sign/pkg/sshsig"
 )
@@ -407,5 +408,42 @@ func TestMatchEntryRejectsAConcreteCertificateWithANULPrincipal(t *testing.T) {
 	entry, err := f.MatchEntry(cert, "alice@example.com", "git", at(t, "2026-06-01"))
 	if entry != nil || err == nil || !strings.Contains(err.Error(), "NUL byte") {
 		t.Errorf("MatchEntry() = %v, %v, want a NUL byte error", entry, err)
+	}
+}
+
+// Only a caller can supply such a certificate, as parsing refuses it.
+func TestMatchingRejectsAnIncompleteCertificate(t *testing.T) {
+	ca := newSigner(t)
+	noKey, noCA := issue(t, ca, "alice"), issue(t, ca, "alice")
+	noKey.Key = nil
+	noCA.SignatureKey = nil
+	dsaKey, certKey := issue(t, ca, "alice"), issue(t, ca, "alice")
+	dsa, err := sshtest.NewDSASigner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dsaKey.Key = dsa.PublicKey()
+	certKey.Key = issue(t, ca, "alice")
+	nilAgentKey, nilAgentCA := issue(t, ca, "alice"), issue(t, ca, "alice")
+	nilAgentKey.Key = (*agent.Key)(nil)
+	nilAgentCA.SignatureKey = (*agent.Key)(nil)
+	f := parseLines(t, "alice "+testKey, "alice cert-authority "+keyLine(ca.PublicKey()))
+	now := at(t, "2026-06-01")
+	for name, cert := range map[string]ssh.PublicKey{
+		"nil *ssh.Certificate":    (*ssh.Certificate)(nil),
+		"nil *sshsig.Certificate": (*sshsig.Certificate)(nil),
+		"no key":                  noKey,
+		"no CA key":               noCA,
+		"DSA key":                 dsaKey,
+		"certificate as key":      certKey,
+		"nil *agent.Key":          (*agent.Key)(nil),
+		"nil *agent.Key as key":   nilAgentKey,
+		"nil *agent.Key as CA":    nilAgentCA,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if entry, err := f.MatchEntry(cert, "alice", "git", now); entry != nil || err == nil {
+				t.Errorf("MatchEntry() = %v, %v, want an error", entry, err)
+			}
+		})
 	}
 }

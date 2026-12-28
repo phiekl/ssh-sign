@@ -6,7 +6,11 @@ package sshsig
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
@@ -134,6 +138,396 @@ func TestCertificateValidAtRejectsUnsignedCertificate(t *testing.T) {
 	}
 }
 
+func TestVerifyRejectsACertificateWithoutAKey(t *testing.T) {
+	cert := testCertificate(t, ssh.UserCert, 0, ssh.CertTimeInfinity)
+	cert.Key = nil
+	for name, cert := range map[string]*ssh.Certificate{"nil": nil, "no key": cert} {
+		t.Run(name, func(t *testing.T) {
+			sig := &Signature{
+				Version: sigVersion, PublicKey: cert, Namespace: "file",
+				HashAlgorithm: HashSHA512, Signature: &ssh.Signature{Format: ssh.KeyAlgoED25519},
+			}
+			if err := Verify(strings.NewReader(goldenData), sig); err == nil || err.Error() != "certificate has no key" {
+				t.Errorf("Verify() error = %v, want a missing key error", err)
+			}
+		})
+	}
+}
+
+// Only a caller can supply such a certificate, as parsing refuses it.
+func TestIncompleteCertificatesGiveErrors(t *testing.T) {
+	keyring := agent.NewKeyring()
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := keyring.Add(agent.AddedKey{PrivateKey: priv}); err != nil {
+		t.Fatal(err)
+	}
+	calls := map[string]func(*ssh.Certificate) error{
+		"CheckKeyType": func(cert *ssh.Certificate) error { return CheckKeyType(cert) },
+		"SignatureCreate": func(cert *ssh.Certificate) error {
+			_, err := SignatureCreate(
+				certificateTestSigner{newSigner(t), cert}, "file", strings.NewReader(goldenData),
+			)
+			return err
+		},
+		"AgentSigner": func(cert *ssh.Certificate) error {
+			_, err := AgentSigner(nil, nil, keyring, cert)
+			return err
+		},
+	}
+	for name, line := range map[string]string{
+		"Ed25519":   PublicKeyString(testCertificate(t, ssh.UserCert, 0, ssh.CertTimeInfinity)),
+		"ML-DSA-87": readTestdata(t, "mldsa87-p384-cert.pub"),
+	} {
+		newCert := func() *ssh.Certificate {
+			pk, err := ParsePublicKeyLine(line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cert, err := CertificateDetails(pk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return cert
+		}
+		noKey, noCA := newCert(), newCert()
+		noKey.Key = nil
+		noCA.SignatureKey = nil
+		for _, tt := range []struct {
+			name    string
+			cert    *ssh.Certificate
+			wantErr string
+		}{
+			{"nil", nil, "certificate has no key"},
+			{"no key", noKey, "certificate has no key"},
+			{"no CA key", noCA, "certificate signature is missing"},
+		} {
+			for call, check := range calls {
+				t.Run(name+"/"+tt.name+"/"+call, func(t *testing.T) {
+					if err := check(tt.cert); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+						t.Errorf("%s() error = %v, want it to contain %q", call, err, tt.wantErr)
+					}
+				})
+			}
+		}
+	}
+}
+
+// offCurveKey returns a key for curve with a point from another one. Its Marshal
+// panics.
+func offCurveKey(t *testing.T, curve elliptic.Curve) ssh.PublicKey {
+	t.Helper()
+	other := elliptic.P256()
+	if curve == other {
+		other = elliptic.P224()
+	}
+	key, err := ecdsa.GenerateKey(other, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key.PublicKey.Curve = curve
+	pk, err := ssh.NewPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pk
+}
+
+// malformedKeys returns keys that only a Go caller can supply, as parsing never
+// returns them, with the error each one gives.
+func malformedKeys(t *testing.T) map[string]struct {
+	pk      ssh.PublicKey
+	wantErr string
+} {
+	t.Helper()
+	newCert := func(change func(*ssh.Certificate)) *ssh.Certificate {
+		cert := testCertificate(t, ssh.UserCert, 0, ssh.CertTimeInfinity)
+		change(cert)
+		return cert
+	}
+	// x/crypto wraps the nil pointer in a key.
+	nilRSAKey, err := ssh.NewPublicKey((*rsa.PublicKey)(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	noModulus, err := ssh.NewPublicKey(&rsa.PublicKey{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noPoint, err := ssh.NewPublicKey(&ecdsa.PublicKey{Curve: elliptic.P256()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	offCurve := offCurveKey(t, elliptic.P256())
+	const offCurveErr = "invalid ECDSA key: P256 point not on curve"
+	// A caller can change x/crypto's keys through their crypto key.
+	newECDSAKey := func(change func(*ecdsa.PublicKey)) ssh.PublicKey {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pk, err := ssh.NewPublicKey(&key.PublicKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		change(&key.PublicKey)
+		return pk
+	}
+	p224 := newECDSAKey(func(key *ecdsa.PublicKey) {
+		other, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		*key = other.PublicKey
+	})
+	const curveErr = "invalid ECDSA key: unsupported curve"
+	mldsaKey, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyMLDSA, err := ssh.NewPublicKey(mldsaKey.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	*emptyMLDSA.(ssh.CryptoPublicKey).CryptoPublicKey().(*mldsa.PublicKey) = mldsa.PublicKey{}
+	hybridKey, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA44Ed25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyHybrid, err := ssh.NewPublicKey(hybridKey.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	*emptyHybrid.(ssh.CryptoPublicKey).CryptoPublicKey().(*ssh.CompositePublicKey) = ssh.CompositePublicKey{}
+	plain := newSigner(t).PublicKey()
+	custom := func(cryptoKey crypto.PublicKey) ssh.PublicKey {
+		return sshtest.CustomKey{PublicKey: plain, KeyType: plain.Type(), CryptoKey: cryptoKey}
+	}
+	return map[string]struct {
+		pk      ssh.PublicKey
+		wantErr string
+	}{
+		"off curve ECDSA key": {offCurve, offCurveErr},
+		"off curve ECDSA key as key": {
+			newCert(func(c *ssh.Certificate) { c.Key = offCurve }), "certificate key: " + offCurveErr,
+		},
+		"off curve ECDSA key as CA key": {
+			newCert(func(c *ssh.Certificate) { c.SignatureKey = offCurve }), "certificate CA key: " + offCurveErr,
+		},
+		"ECDSA key without a point": {noPoint, "invalid ECDSA key"},
+		"ECDSA key without a curve": {
+			newECDSAKey(func(key *ecdsa.PublicKey) { key.Curve = nil }), curveErr,
+		},
+		"P-224 key":        {p224, curveErr},
+		"P-224 key as key": {newCert(func(c *ssh.Certificate) { c.Key = p224 }), "certificate key: " + curveErr},
+		"P-224 key as CA key": {
+			newCert(func(c *ssh.Certificate) { c.SignatureKey = p224 }), "certificate CA key: " + curveErr,
+		},
+		"empty ML-DSA key":           {emptyMLDSA, "invalid ML-DSA key"},
+		"empty hybrid key":           {emptyHybrid, "invalid ML-DSA key"},
+		"custom key, nil ECDSA key":  {custom((*ecdsa.PublicKey)(nil)), "invalid ECDSA key"},
+		"custom key, nil RSA key":    {custom((*rsa.PublicKey)(nil)), "invalid RSA key"},
+		"custom key, nil ML-DSA key": {custom((*mldsa.PublicKey)(nil)), "invalid ML-DSA key"},
+		"custom key, nil hybrid key": {custom((*ssh.CompositePublicKey)(nil)), "invalid ML-DSA key"},
+		"custom key, off curve ECDSA key": {
+			custom(offCurve.(ssh.CryptoPublicKey).CryptoPublicKey()), offCurveErr,
+		},
+		"RSA key without a modulus": {noModulus, "invalid RSA key"},
+		"RSA key without a modulus as key": {
+			newCert(func(c *ssh.Certificate) { c.Key = noModulus }), "certificate key: invalid RSA key",
+		},
+		"RSA key without a modulus as CA key": {
+			newCert(func(c *ssh.Certificate) { c.SignatureKey = noModulus }),
+			"certificate CA key: invalid RSA key",
+		},
+		"nil key":         {nil, "a public key is required"},
+		"nil certificate": {(*Certificate)(nil), "certificate has no key"},
+		"nil agent key":   {(*agent.Key)(nil), "a public key is required"},
+		"nil RSA key":     {nilRSAKey, "a public key is required"},
+		"nil agent key as key": {
+			newCert(func(c *ssh.Certificate) { c.Key = (*agent.Key)(nil) }), "certificate has no key",
+		},
+		"nil agent key as CA key": {
+			newCert(func(c *ssh.Certificate) { c.SignatureKey = (*agent.Key)(nil) }),
+			"certificate signature is missing",
+		},
+		"nil RSA key as CA key": {
+			newCert(func(c *ssh.Certificate) { c.SignatureKey = nilRSAKey }), "certificate signature is missing",
+		},
+		"no key": {
+			newCert(func(c *ssh.Certificate) { c.Key = nil }), "certificate has no key",
+		},
+		"no CA key": {
+			newCert(func(c *ssh.Certificate) { c.SignatureKey = nil }), "certificate signature is missing",
+		},
+		"DSA key": {
+			newCert(func(c *ssh.Certificate) { c.Key = wrappedKey{format: "ssh-dss"} }),
+			`unsupported certificate key type "ssh-dss"`,
+		},
+		"certificate as key": {
+			newCert(func(c *ssh.Certificate) { c.Key = newCert(func(*ssh.Certificate) {}) }),
+			"certificate key is a certificate",
+		},
+		"nil certificate as key": {
+			newCert(func(c *ssh.Certificate) { c.Key = (*ssh.Certificate)(nil) }),
+			"certificate key is a certificate",
+		},
+		"empty certificate as CA key": {
+			newCert(func(c *ssh.Certificate) { c.SignatureKey = &ssh.Certificate{} }),
+			"certificate signature key is a certificate",
+		},
+	}
+}
+
+func TestMalformedKeysGiveErrors(t *testing.T) {
+	calls := map[string]func(ssh.PublicKey) error{
+		"AsCertificate":      func(pk ssh.PublicKey) error { _, err := AsCertificate(pk); return err },
+		"CertificateValidAt": func(pk ssh.PublicKey) error { return CertificateValidAt(pk, time.Now()) },
+		"CheckKeyType":       CheckKeyType,
+		"AgentSigner": func(pk ssh.PublicKey) error {
+			_, err := AgentSigner(nil, nil, listedAgent{signers: []ssh.Signer{newSigner(t)}}, pk)
+			return err
+		},
+		"Sign": func(pk ssh.PublicKey) error {
+			_, err := Sign(strings.NewReader(goldenData), certificateTestSigner{newSigner(t), pk}, HashSHA512, "file")
+			return err
+		},
+		"SignatureCreate": func(pk ssh.PublicKey) error {
+			_, err := SignatureCreate(certificateTestSigner{newSigner(t), pk}, "file", strings.NewReader(goldenData))
+			return err
+		},
+		"SignatureVerify": func(pk ssh.PublicKey) error {
+			sig, err := SignatureCreate(newSigner(t), "file", strings.NewReader(goldenData))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sig.PublicKey = pk
+			return SignatureVerify(strings.NewReader(goldenData), sig)
+		},
+	}
+	for name, tt := range malformedKeys(t) {
+		for call, check := range calls {
+			if (name == "nil key" || name == "nil certificate") && call == "AsCertificate" {
+				// AsCertificate returns nil for these.
+				continue
+			}
+			if call == "SignatureVerify" && !strings.Contains(tt.wantErr, "invalid ") {
+				// CertificateValidAt checks the other parts of a certificate.
+				continue
+			}
+			t.Run(name+"/"+call, func(t *testing.T) {
+				if err := check(tt.pk); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("%s() error = %v, want it to contain %q", call, err, tt.wantErr)
+				}
+			})
+		}
+	}
+}
+
+// Two keys without an encoding must not count as the same key.
+func TestMalformedKeysHaveNoEncoding(t *testing.T) {
+	plain := newSigner(t)
+	for name, tt := range malformedKeys(t) {
+		t.Run(name, func(t *testing.T) {
+			if got := PublicKeyString(tt.pk); got != "" {
+				t.Errorf("PublicKeyString() = %q, want an empty string", got)
+			}
+			if got := NewPublicKeyInfo(tt.pk); got != (PublicKeyInfo{}) {
+				t.Errorf("NewPublicKeyInfo() = %+v, want an empty value", got)
+			}
+			if got := OpenSSHFingerprint(tt.pk); got != "" {
+				t.Errorf("OpenSSHFingerprint() = %q, want an empty string", got)
+			}
+			for _, other := range []ssh.PublicKey{tt.pk, plain.PublicKey()} {
+				if PublicKeyEqual(tt.pk, other) || PublicKeyEqual(other, tt.pk) {
+					t.Error("PublicKeyEqual() = true, want false")
+				}
+				if PublicKeyMatcher(tt.pk)(other) || PublicKeyMatcher(other)(tt.pk) {
+					t.Error("PublicKeyMatcher() matched, want no match")
+				}
+			}
+			// An agent that lists such a key can still offer others.
+			a := listedAgent{signers: []ssh.Signer{certificateTestSigner{newSigner(t), tt.pk}, plain}}
+			if _, err := AgentSigner(nil, nil, a, plain.PublicKey()); err != nil {
+				t.Errorf("AgentSigner() error = %v", err)
+			}
+			if _, err := AgentSignerByFingerprint(nil, nil, a, ssh.FingerprintSHA256(plain.PublicKey())); err != nil {
+				t.Errorf("AgentSignerByFingerprint() error = %v", err)
+			}
+		})
+	}
+}
+
+func TestVerifyRefusesAnOffCurveKey(t *testing.T) {
+	for _, curve := range []elliptic.Curve{elliptic.P256(), elliptic.P384(), elliptic.P521()} {
+		key, err := ecdsa.GenerateKey(curve, rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer, err := ssh.NewSignerFromKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		offCurve := offCurveKey(t, curve)
+		cert := testCertificate(t, ssh.UserCert, 0, ssh.CertTimeInfinity)
+		cert.Key = offCurve
+		for name, pk := range map[string]ssh.PublicKey{"key": offCurve, "certificate": cert} {
+			t.Run(curve.Params().Name+"/"+name, func(t *testing.T) {
+				sig, err := SignatureCreate(signer, "file", strings.NewReader(goldenData))
+				if err != nil {
+					t.Fatal(err)
+				}
+				sig.PublicKey = pk
+				const want = "invalid ECDSA key: "
+				err = SignatureVerify(strings.NewReader(goldenData), sig)
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("SignatureVerify() error = %v, want it to contain %q", err, want)
+				}
+			})
+		}
+	}
+}
+
+func TestKeysWithoutASubjectHaveNoName(t *testing.T) {
+	keys := malformedKeys(t)
+	for _, name := range []string{
+		"off curve ECDSA key", "off curve ECDSA key as key",
+		"ECDSA key without a point", "RSA key without a modulus", "RSA key without a modulus as key",
+		"ECDSA key without a curve", "P-224 key", "P-224 key as key", "empty ML-DSA key", "empty hybrid key",
+		"custom key, nil ECDSA key", "custom key, nil RSA key",
+		"nil key", "nil certificate", "nil agent key", "nil RSA key", "nil agent key as key",
+		"no key", "certificate as key", "nil certificate as key",
+	} {
+		t.Run(name, func(t *testing.T) {
+			pk := keys[name].pk
+			if got := OpenSSHKeyName(pk); got != "UNKNOWN" {
+				t.Errorf("OpenSSHKeyName() = %q, want UNKNOWN", got)
+			}
+			if _, err := PlainPublicKeyBlob(pk); err == nil {
+				t.Error("PlainPublicKeyBlob() error = nil, want an error")
+			}
+			sig := &Signature{PublicKey: pk, Signature: &ssh.Signature{}}
+			if _, err := sig.SecurityKeyFields(); err == nil {
+				t.Error("SecurityKeyFields() error = nil, want an error")
+			}
+		})
+	}
+}
+
+func TestCheckKeySizeRefusesAnInvalidCAKey(t *testing.T) {
+	keys := malformedKeys(t)
+	for name, want := range map[string]string{
+		"off curve ECDSA key as CA key":       "certificate CA key: invalid ECDSA key: P256 point not on curve",
+		"RSA key without a modulus as CA key": "certificate CA key: invalid RSA key",
+	} {
+		if err := CheckKeySize(keys[name].pk); err == nil || err.Error() != want {
+			t.Errorf("CheckKeySize(%s) error = %v, want %q", name, err, want)
+		}
+	}
+}
+
 func TestCertificateRejectsDSACASignatures(t *testing.T) {
 	cert := testCertificate(t, ssh.UserCert, 0, ssh.CertTimeInfinity)
 	if err := sshtest.SignCert(cert, newDSASigner(t)); err != nil {
@@ -217,7 +611,7 @@ func TestCertificateValidAtRejectsAMalformedCertificate(t *testing.T) {
 	}
 }
 
-// Reject a nil interface; a typed nil certificate is ignored.
+// Reject a nil interface; a nil *ssh.Certificate is ignored.
 func TestCertificateValidAtHandlesNilKeys(t *testing.T) {
 	if err := CertificateValidAt(nil, time.Now()); err == nil {
 		t.Error("CertificateValidAt(nil) error = nil, want a required-key error")

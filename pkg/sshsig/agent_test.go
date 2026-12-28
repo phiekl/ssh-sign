@@ -500,6 +500,24 @@ func TestAgentOffersACertificateXCryptoCannotName(t *testing.T) {
 	}
 }
 
+// Both lookups must refuse a certificate that no CA signed.
+func TestAgentOffersAnUnsignedCertificate(t *testing.T) {
+	const want = "certificate signature is missing"
+	cert := testCertificate(t, ssh.UserCert, 0, ssh.CertTimeInfinity)
+	cert.Signature = nil
+	plain := newSigner(t)
+	a := listedAgent{signers: []ssh.Signer{certificateTestSigner{newSigner(t), cert}, plain}}
+	if signer, err := AgentSigner(nil, nil, a, cert); signer != nil || err == nil || err.Error() != want {
+		t.Errorf("AgentSigner() = %v, %v, want error %q", signer, err, want)
+	}
+	if signer, err := AgentSignerByFingerprint(nil, nil, a, OpenSSHFingerprint(cert)); signer != nil || err == nil || err.Error() != want {
+		t.Errorf("AgentSignerByFingerprint() = %v, %v, want error %q", signer, err, want)
+	}
+	if _, err := AgentSignerByFingerprint(nil, nil, a, OpenSSHFingerprint(plain.PublicKey())); err != nil {
+		t.Errorf("AgentSignerByFingerprint(another key) error = %v", err)
+	}
+}
+
 func TestCheckFingerprint(t *testing.T) {
 	pk := newSigner(t).PublicKey()
 	if err := CheckFingerprint(ssh.FingerprintSHA256(pk)); err != nil {

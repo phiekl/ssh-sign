@@ -43,7 +43,22 @@ func ConnectAgent(log *slog.Logger) (net.Conn, agent.Agent, error) {
 func AgentSigner(
 	log *slog.Logger, conn net.Conn, a agent.Agent, pk ssh.PublicKey,
 ) (ssh.Signer, error) {
-	return agentSigner(log, conn, a, encodable(pk), agentTimeout)
+	pk, err := selectableKey(pk)
+	if err != nil {
+		return nil, err
+	}
+	return agentSigner(log, conn, a, pk, agentTimeout)
+}
+
+// selectableKey returns pk as encodable does, and refuses a certificate that
+// has no CA signature.
+func selectableKey(pk ssh.PublicKey) (ssh.PublicKey, error) {
+	if cert, ok := pk.(*ssh.Certificate); ok {
+		if err := checkCertificateSigned(cert); err != nil {
+			return nil, err
+		}
+	}
+	return encodable(pk)
 }
 
 func agentSigner(
@@ -85,7 +100,11 @@ func agentSignerByFingerprint(
 	case 0:
 		return nil, fmt.Errorf("no key matched fingerprint %q", fingerprint)
 	case 1:
-		return selectAgentSigner(log, signers, encodable(matches[0]))
+		pk, err := selectableKey(matches[0])
+		if err != nil {
+			return nil, err
+		}
+		return selectAgentSigner(log, signers, pk)
 	}
 	types := make([]string, len(matches))
 	for i, pk := range matches {
@@ -110,8 +129,13 @@ func CheckFingerprint(fingerprint string) error {
 const fingerprintPrefix = "SHA256:"
 
 // OpenSSHFingerprint returns the SHA256 fingerprint OpenSSH prints for pk. A
-// certificate has the fingerprint of its key.
+// certificate has the fingerprint of its key. The result is empty for a key that
+// cannot be encoded, as in PublicKeyEqual.
 func OpenSSHFingerprint(pk ssh.PublicKey) string {
+	pk, err := encodable(pk)
+	if err != nil {
+		return ""
+	}
 	if cert, err := unwrapCertificate(pk); err == nil && cert != nil {
 		pk = cert.Key
 	}
@@ -142,7 +166,7 @@ func listAgentSigners(
 	}
 	debug(log, levelDebug2, "agent: listed keys", "keys", len(signers))
 	for i, s := range signers {
-		// ssh.Certificate panics when it cannot name the type of its key.
+		// Reading a listed certificate's type directly can panic.
 		key := NewPublicKeyInfo(s.PublicKey())
 		debug(log, levelDebug3, "agent: offered key",
 			"index", i, "type", key.Format, "fingerprint", key.Fingerprint,

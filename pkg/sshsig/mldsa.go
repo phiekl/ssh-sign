@@ -145,8 +145,18 @@ func parseAnyPublicKeyBlob(in []byte) (ssh.PublicKey, error) {
 // agent listing, for the parsed one. Parsing an agent certificate preserves
 // the received encoding.
 func verifiablePublicKey(pk ssh.PublicKey) (ssh.PublicKey, error) {
-	if _, ok := pk.(*ssh.Certificate); ok {
-		if key, ok := encodable(pk).(*encodedMLDSACertificate); ok {
+	if err := checkPublicKey(pk); err != nil {
+		return nil, err
+	}
+	if cert, ok := pk.(*ssh.Certificate); ok {
+		if err := checkCertificateSigned(cert); err != nil {
+			return nil, err
+		}
+		encoded, err := encodable(cert)
+		if err != nil {
+			return nil, err
+		}
+		if key, ok := encoded.(*encodedMLDSACertificate); ok {
 			return parseKeyBlob(key.blob)
 		}
 		return pk, nil
