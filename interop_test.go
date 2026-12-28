@@ -591,6 +591,27 @@ func TestAllowedSignersMatchesOpenSSH(t *testing.T) {
 			principal: "alice@example.com", wantAccepted: false, stricter: true,
 		},
 
+		{
+			name:      "principal pattern at the byte limit",
+			line:      "alice,!" + strings.Repeat("x", 1022) + " " + keyLine,
+			principal: "alice", wantAccepted: true,
+		},
+		{
+			name:      "principal pattern over the byte limit",
+			line:      "alice," + strings.Repeat("x", 1023) + " " + keyLine,
+			principal: "alice", wantAccepted: false,
+		},
+		{
+			name:      "namespace pattern at the byte limit",
+			line:      `alice namespaces="file,` + strings.Repeat("x", 1022) + `" ` + keyLine,
+			principal: "alice", wantAccepted: true,
+		},
+		{
+			name:      "namespace pattern over the byte limit",
+			line:      `alice namespaces="file,!` + strings.Repeat("x", 1023) + `" ` + keyLine,
+			principal: "alice", wantAccepted: false,
+		},
+
 		// Empty pattern elements match only empty values.
 		{
 			name: "empty pattern in principals", line: "alice@example.com,,bob@example.com " + keyLine,

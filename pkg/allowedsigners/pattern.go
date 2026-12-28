@@ -18,9 +18,11 @@ func patternListMatch(list, value string) bool {
 func patternsMatch(patterns []string, value string) bool {
 	matched := false
 	for _, pattern := range patterns {
-		negated := strings.HasPrefix(pattern, "!")
-		if negated {
-			pattern = strings.TrimPrefix(pattern, "!")
+		pattern, negated := strings.CutPrefix(pattern, "!")
+		// OpenSSH's match_pattern_list rejects the whole list when a
+		// pattern fills 1,023 bytes of its buffer after the optional '!'.
+		if len(pattern) > 1022 {
+			return false
 		}
 		if !wildcardMatch(pattern, value) {
 			continue

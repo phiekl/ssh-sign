@@ -41,6 +41,27 @@ func TestPatternListMatch(t *testing.T) {
 	}
 }
 
+func TestPatternByteLimit(t *testing.T) {
+	limit := strings.Repeat("é", 511)
+	for _, tt := range []struct {
+		name, list string
+		want       bool
+	}{
+		{"at limit", limit, true},
+		{"negated at limit", "*,!" + limit + ",*", false},
+		{"leading exclamation mark does not count", "*,!" + strings.Repeat("x", 1022), true},
+		{"too long before a match", limit + "a,*", false},
+		{"too long after a match", "*," + limit + "a", false},
+		{"too long after negation", "*,!" + limit + "a", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := patternListMatch(tt.list, limit); got != tt.want {
+				t.Errorf("patternListMatch() = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
 // Empty pattern elements cannot match nonempty principals or namespaces.
 func TestEmptyPatternsAreInert(t *testing.T) {
 	for _, list := range []string{"alice,", ",alice", "alice,,bob"} {

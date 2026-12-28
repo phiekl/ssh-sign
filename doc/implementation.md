@@ -24,10 +24,11 @@ Allowed signers files are parsed more strictly, as listed in
 [ssh-sign-allowed-signers(5)](ssh-sign-allowed-signers.5.md#differences-from-ssh-keygen).
 The aim is one-way compatibility: `ssh-sign` may skip entries that
 `ssh-keygen` accepts, but should not accept an entry that `ssh-keygen`
-rejects. `TestAllowedSignersMatchesOpenSSH` runs a fixed set of entries
-through both tools and requires them to agree, except on cases marked as
-deliberate differences, where only `ssh-keygen` may accept. These include
-uppercase option names, stray carriage returns and NUL bytes.
+rejects. `TestAllowedSignersMatchesOpenSSH` compares the two tools on a
+fixed set of entries, including principal and namespace patterns at and
+above the 1,022-byte limit. The tools must agree except on cases marked
+as deliberate differences, where only `ssh-keygen` may accept. These
+include uppercase option names, stray carriage returns and NUL bytes.
 `TestAllowedSignersUnicodeAndControls` runs a set of Unicode and control
 characters through both tools and checks that `ssh-keygen` accepts each line.
 `TestCertAuthorityMatchesOpenSSH` does the same for `cert-authority` entries

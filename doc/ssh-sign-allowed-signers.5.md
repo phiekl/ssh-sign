@@ -251,6 +251,10 @@ lines while preserving ordinary Unicode identities and namespaces.
 
 A line may be up to 4 MiB. A longer line stops verification.
 
+A principal or namespace pattern may be up to 1,022 bytes long, excluding
+the initial `!` for negation. If any pattern is longer, the entire list
+matches nothing, even when an earlier pattern matched.
+
 Errors are recorded for the first 64 skipped lines. Use `ssh-sign verify -v` to
 see them, or `ssh-sign verify -vv` to also see the total number skipped.
 
