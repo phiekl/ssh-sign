@@ -18,6 +18,20 @@ with `no-touch-required`. `pkg/sshsig` handles FIDO verification because
 `golang.org/x/crypto/ssh` requires user presence by default when verifying
 directly through `ssh.PublicKey.Verify`.
 
+## Keys from Go callers
+
+The command line tool only uses keys that it has parsed or that an SSH agent
+has sent. The cases in this section can only come from Go callers of the
+packages.
+
+An `*ssh.Certificate` for an `ssh-mldsa87-p384` key panics in `Type` and
+`Marshal`, as `x/crypto` does not know that key type.
+`sshsig.CertificateDetails` returns such a certificate, and the packages accept
+it. Callers can read its type and encoding through `sshsig.AsCertificate` or
+`sshsig.NewPublicKeyInfo`. `TestSignWithACertificateXCryptoCannotName` checks
+signing with one, and `TestAgentOffersACertificateXCryptoCannotName` checks
+looking up keys in an agent that lists one.
+
 ## Differences from ssh-keygen
 
 Allowed signers files are parsed more strictly, as listed in

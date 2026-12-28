@@ -89,7 +89,7 @@ func agentSignerByFingerprint(
 	}
 	types := make([]string, len(matches))
 	for i, pk := range matches {
-		types[i] = pk.Type()
+		types[i] = NewPublicKeyInfo(pk).Format
 	}
 	return nil, fmt.Errorf("fingerprint %q matches %d agent keys (%s), select one by its public key",
 		fingerprint, len(matches), strings.Join(types, ", "))
@@ -142,10 +142,10 @@ func listAgentSigners(
 	}
 	debug(log, levelDebug2, "agent: listed keys", "keys", len(signers))
 	for i, s := range signers {
+		// ssh.Certificate panics when it cannot name the type of its key.
+		key := NewPublicKeyInfo(s.PublicKey())
 		debug(log, levelDebug3, "agent: offered key",
-			"index", i,
-			"type", s.PublicKey().Type(),
-			"fingerprint", ssh.FingerprintSHA256(s.PublicKey()),
+			"index", i, "type", key.Format, "fingerprint", key.Fingerprint,
 		)
 	}
 

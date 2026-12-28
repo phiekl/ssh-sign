@@ -9,10 +9,14 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"io"
+	"log/slog"
+	"os"
 	"strings"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+	"pxy.se/go/ssh-sign/pkg/cli"
+	"pxy.se/go/ssh-sign/pkg/sshsig"
 )
 
 type typedNilSigner struct{}
@@ -142,4 +146,66 @@ func TestSignRejectsSignerWithoutPublicKey(t *testing.T) {
 			}
 		})
 	}
+}
+
+// recordedSigner returns a signature made earlier over the same message.
+type recordedSigner struct {
+	sig *sshsig.Signature
+}
+
+func (s recordedSigner) PublicKey() ssh.PublicKey { return s.sig.PublicKey }
+func (s recordedSigner) Sign(io.Reader, []byte) (*ssh.Signature, error) {
+	return s.sig.Signature, nil
+}
+
+// ssh.Certificate cannot name its own type for these keys, and panics instead.
+func TestSignWithACertificateXCryptoCannotName(t *testing.T) {
+	for name, tt := range map[string]struct{ signature, cert, certType string }{
+		"ML-DSA-87": {
+			readTestdata(t, "mldsa87-p384-sha512.sig"), readTestdata(t, "mldsa87-p384-cert.pub"),
+			sshsig.KeyAlgoMLDSA87P384 + "-cert",
+		},
+	} {
+		sig, err := sshsig.SignatureRead(strings.NewReader(tt.signature))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pk, err := sshsig.ParsePublicKeyLine(tt.cert)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := sshsig.CertificateDetails(pk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signer, err := ssh.NewCertSigner(cert, recordedSigner{sig})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var log bytes.Buffer
+		for logName, logger := range map[string]*slog.Logger{
+			"no log": nil,
+			"log":    slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: cli.LevelDebug1})),
+		} {
+			t.Run(name+"/"+logName, func(t *testing.T) {
+				if _, err := Sign(&SignOpts{
+					DataFile: strings.NewReader("hello\n"), Namespace: "file", Signer: signer, Log: logger,
+				}); err != nil {
+					t.Errorf("Sign() error = %v", err)
+				}
+			})
+		}
+		if want := "key.type=" + tt.certType + " "; !strings.Contains(log.String(), want) {
+			t.Errorf("%s: log = %q, want it to contain %q", name, log.String(), want)
+		}
+	}
+}
+
+func readTestdata(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile("../sshsig/testdata/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }

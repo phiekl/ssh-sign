@@ -138,8 +138,8 @@ func (k *dsaKey) Verify([]byte, *ssh.Signature) error {
 // CheckKeyType refuses a DSA key, which this package parses and OpenSSH no
 // longer reads. Parsing already refuses certificates of and from one.
 func CheckKeyType(pk ssh.PublicKey) error {
-	if pk.Type() == ssh.InsecureKeyAlgoDSA {
-		return &unknownKeyTypeError{pk.Type()}
+	if keyType := encodable(pk).Type(); keyType == ssh.InsecureKeyAlgoDSA {
+		return &unknownKeyTypeError{keyType}
 	}
 	return nil
 }

@@ -26,9 +26,11 @@ func debugSignature(log *slog.Logger, command string, sig *sshsig.Signature) {
 }
 
 func keyAttr(key string, pk ssh.PublicKey) slog.Attr {
+	// ssh.Certificate panics when it cannot name the type of its key.
+	info := sshsig.NewPublicKeyInfo(pk)
 	return slog.Group(key,
-		"type", pk.Type(),
-		"fingerprint", ssh.FingerprintSHA256(pk),
+		"type", info.Format,
+		"fingerprint", info.Fingerprint,
 	)
 }
 

@@ -429,6 +429,77 @@ func TestAgentSignerByFingerprint(t *testing.T) {
 	})
 }
 
+// listedAgent offers signers as they are, without encoding their keys as the
+// SSH agent protocol does.
+type listedAgent struct {
+	agent.Agent
+	signers []ssh.Signer
+}
+
+func (a listedAgent) Signers() ([]ssh.Signer, error) { return a.signers, nil }
+
+// x/crypto cannot name the subject keys of these certificates.
+func TestAgentOffersACertificateXCryptoCannotName(t *testing.T) {
+	for name, line := range map[string]string{
+		"ML-DSA-87": readTestdata(t, "mldsa87-p384-cert.pub"),
+	} {
+		pk, err := ParsePublicKeyLine(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := CertificateDetails(pk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plain := newSigner(t)
+		offered := []ssh.Signer{
+			certificateTestSigner{newSigner(t), cert}, certificateTestSigner{newSigner(t), cert.Key}, plain,
+		}
+		for _, tt := range []struct {
+			name    string
+			signers []ssh.Signer
+			want    ssh.PublicKey
+			wantErr string
+		}{
+			{"another key", offered, plain.PublicKey(), ""},
+			{"the certificate", offered[:1], cert, ""},
+			{"key and certificate", offered, cert.Key, "matches 2 agent keys (" + pk.Type() + ", " + cert.Key.Type() + ")"},
+		} {
+			a := listedAgent{signers: tt.signers}
+			t.Run(name+"/"+tt.name+"/public key", func(t *testing.T) {
+				signer, err := AgentSigner(nil, nil, a, tt.want)
+				if err != nil || !PublicKeyEqual(signer.PublicKey(), tt.want) {
+					t.Errorf("AgentSigner() = %v, %v, want the requested key", signer, err)
+				}
+			})
+			t.Run(name+"/"+tt.name+"/fingerprint", func(t *testing.T) {
+				signer, err := AgentSignerByFingerprint(nil, nil, a, OpenSSHFingerprint(tt.want))
+				if tt.wantErr != "" {
+					if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+						t.Errorf("AgentSignerByFingerprint() error = %v, want %q", err, tt.wantErr)
+					}
+					return
+				}
+				if err != nil || !PublicKeyEqual(signer.PublicKey(), tt.want) {
+					t.Errorf("AgentSignerByFingerprint() = %v, %v, want the requested key", signer, err)
+				}
+			})
+		}
+		t.Run(name+"/log", func(t *testing.T) {
+			var buf bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: levelDebug3}))
+			if _, err := AgentSigner(log, nil, listedAgent{signers: offered}, plain.PublicKey()); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{pk.Type(), ssh.FingerprintSHA256(pk)} {
+				if !strings.Contains(buf.String(), want) {
+					t.Errorf("agent logged %q, want it to mention %q", buf.String(), want)
+				}
+			}
+		})
+	}
+}
+
 func TestCheckFingerprint(t *testing.T) {
 	pk := newSigner(t).PublicKey()
 	if err := CheckFingerprint(ssh.FingerprintSHA256(pk)); err != nil {
