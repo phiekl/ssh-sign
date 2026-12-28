@@ -55,6 +55,12 @@ Signing, `CheckKeyType`, `AgentSigner` and `AgentSignerByFingerprint` also
 refuse a certificate without a CA signature, as reading a signature made with it
 would fail. `TestAgentOffersAnUnsignedCertificate` checks both agent lookups.
 
+An `*agent.Key` can be the key of a signature, the subject of a certificate or
+its CA key, which is where `ssh.Certificate.SignCert` keeps the key of an
+agent's signer. Its own `Verify` fails for `ssh-mldsa87-p384`, which `x/crypto`
+does not know. The packages verify with the parsed key instead, as
+`TestMLDSAAgentKeysVerify` checks.
+
 ## Differences from ssh-keygen
 
 Allowed signers files are parsed more strictly, as listed in

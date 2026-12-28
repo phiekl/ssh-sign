@@ -18,6 +18,7 @@ import (
 // verifySignature is pk.Verify, except that security key signatures need no
 // user presence flag. x/crypto requires it, while ssh-keygen leaves it to the
 // caller, and keys enrolled with no-touch-required sign without it.
+// It also verifies with an agent's key of a type x/crypto does not know.
 func verifySignature(pk ssh.PublicKey, data []byte, sig *ssh.Signature) error {
 	key := pk
 	if cert, err := unwrapCertificate(pk); err != nil {
@@ -25,10 +26,14 @@ func verifySignature(pk ssh.PublicKey, data []byte, sig *ssh.Signature) error {
 	} else if cert != nil {
 		key = cert.Key
 	}
-	if !isSecurityKey(key.Type()) {
-		return pk.Verify(data, sig)
+	if isSecurityKey(key.Type()) {
+		return verifySecurityKey(key, data, sig)
 	}
-	return verifySecurityKey(key, data, sig)
+	key, err := verifiablePublicKey(key)
+	if err != nil {
+		return err
+	}
+	return key.Verify(data, sig)
 }
 
 // verifySecurityKey follows OpenSSH's PROTOCOL.u2f.

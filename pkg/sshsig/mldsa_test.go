@@ -352,6 +352,53 @@ func TestSignatureCreateWithAConcreteMLDSACertificate(t *testing.T) {
 	}
 }
 
+// agent.Key verifies only with key types x/crypto knows. A Go caller's signature
+// or certificate can hold one, as ssh.Certificate.SignCert keeps the CA key an
+// agent lists.
+func TestMLDSAAgentKeysVerify(t *testing.T) {
+	for name, signer := range map[string]ssh.Signer{
+		KeyAlgoMLDSA44Ed25519: newMLDSA44Ed25519Signer(t),
+		KeyAlgoMLDSA87P384:    newMLDSA87P384Signer(t),
+	} {
+		key := &agent.Key{Format: name, Blob: signer.PublicKey().Marshal()}
+		subject := issueMLDSACertificate(t, signer, "alice@example.com")
+		subject.Key = key
+		for kind, pk := range map[string]ssh.PublicKey{"key": key, "certificate subject": subject} {
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				sig, err := SignatureCreate(signer, "file", strings.NewReader(goldenData))
+				if err != nil {
+					t.Fatalf("SignatureCreate() error = %v", err)
+				}
+				sig.PublicKey = pk
+				if err := SignatureVerify(strings.NewReader(goldenData), sig); err != nil {
+					t.Errorf("SignatureVerify() error = %v, want nil", err)
+				}
+				const want = "signature did not verify"
+				if err := SignatureVerify(strings.NewReader("other"), sig); err == nil || err.Error() != want {
+					t.Errorf("SignatureVerify(other data) error = %v, want %q", err, want)
+				}
+			})
+		}
+		t.Run(name+"/CA key", func(t *testing.T) {
+			cert := &ssh.Certificate{
+				Key: newSigner(t).PublicKey(), CertType: ssh.UserCert,
+				ValidPrincipals: []string{"alice@example.com"}, ValidBefore: ssh.CertTimeInfinity,
+			}
+			if err := cert.SignCert(rand.Reader, certificateTestSigner{signer, key}); err != nil {
+				t.Fatal(err)
+			}
+			if err := CertificateSignatureValid(cert); err != nil {
+				t.Errorf("CertificateSignatureValid() error = %v, want nil", err)
+			}
+			cert.Serial++
+			const want = "certificate signature is invalid: ssh: signature did not verify"
+			if err := CertificateSignatureValid(cert); err == nil || err.Error() != want {
+				t.Errorf("CertificateSignatureValid(modified) error = %v, want %q", err, want)
+			}
+		})
+	}
+}
+
 func TestVerifyRejectsAMalformedConcreteMLDSACertificate(t *testing.T) {
 	signer := newMLDSA44Ed25519Signer(t)
 	sig, err := SignatureCreate(signer, "file", strings.NewReader(goldenData))
