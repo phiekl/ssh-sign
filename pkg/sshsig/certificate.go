@@ -330,6 +330,34 @@ func checkCertificateFields(cert *ssh.Certificate) error {
 	return nil
 }
 
+// CertificateVerifyRequired reports whether a certificate requires FIDO
+// user verification. It rejects critical options SSHSIG cannot enforce.
+// Call it when trusting a CA, as direct trust bypasses this policy.
+func CertificateVerifyRequired(pk ssh.PublicKey) (bool, error) {
+	cert, err := unwrapCertificate(pk)
+	if err != nil || cert == nil || len(cert.CriticalOptions) == 0 {
+		return false, err
+	}
+	value, ok := cert.CriticalOptions["verify-required"]
+	if !ok || value != "" || len(cert.CriticalOptions) != 1 {
+		return false, fmt.Errorf("unsupported critical option in certificate")
+	}
+	if _, ok := pk.(*ssh.Certificate); ok {
+		return true, nil
+	}
+	// The decoded map cannot distinguish an empty payload from a nested
+	// empty SSH string. OpenSSH requires the payload itself to be empty.
+	_, _, wire, err := readCertificateWire(publicKeyEncoding(pk))
+	if err != nil {
+		return false, fmt.Errorf("reading certificate critical options: %w", err)
+	}
+	want := ssh.Marshal(struct{ Name, Data string }{"verify-required", ""})
+	if !bytes.Equal(wire.CriticalOptions, want) {
+		return false, fmt.Errorf("unsupported critical option in certificate")
+	}
+	return true, nil
+}
+
 // CertificateKeyID returns the key ID as OpenSSH reads it, up to a NUL byte.
 func CertificateKeyID(cert *ssh.Certificate) string {
 	return helper.CString(cert.KeyId)

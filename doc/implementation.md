@@ -12,11 +12,20 @@ and `golang.org/x/crypto/ssh`. The [interoperability tests](../interop_test.go)
 sign and verify in both directions with `ssh-keygen` and compare allowed
 signers behavior.
 
-Like `ssh-keygen -Y verify`, `ssh-sign` accepts valid FIDO signatures with the
-user-presence flag clear. This includes signatures made with keys configured
-with `no-touch-required`. `pkg/sshsig` handles FIDO verification because
-`golang.org/x/crypto/ssh` requires user presence by default when verifying
-directly through `ssh.PublicKey.Verify`.
+By default, `ssh-keygen -Y verify` and `ssh-sign` accept valid FIDO signatures
+with the user presence flag clear. `pkg/sshsig` verifies these signatures
+because `golang.org/x/crypto/ssh` requires user presence when verifying
+directly through `ssh.PublicKey.Verify`. The allowed signers matcher checks
+the flags for each entry before choosing one. Key lookup for
+`find-principals` checks the certificate's critical options but has no
+verified signature flags to evaluate.
+
+`TestSecurityKeyRequirements` uses signatures from a FIDO authenticator to
+check user presence and verification requirements, including those from
+certificates. It compares verification and principal lookup with OpenSSH
+10.7 when available. `TestCriticalOptionsApplyOnlyWhenTrustingTheCA` checks
+that a directly trusted certificate can still match after a CA entry
+rejects its critical options.
 
 ## Keys from Go callers
 

@@ -232,12 +232,28 @@ func parseOptions(s string) (Options, error) {
 		return o, err
 	}
 
+	var touchSet, verifySet bool
 	for _, part := range parts {
 		part = trimSeparators(part)
 		if part == "" {
 			return o, fmt.Errorf("empty option")
 		}
-		if part == "cert-authority" {
+		switch part {
+		case "touch-required", "no-touch-required":
+			if touchSet {
+				return o, fmt.Errorf("multiple touch requirements")
+			}
+			touchSet = true
+			o.TouchRequired = part == "touch-required"
+			continue
+		case "verify-required", "no-verify-required":
+			if verifySet {
+				return o, fmt.Errorf("multiple verification requirements")
+			}
+			verifySet = true
+			o.VerifyRequired = part == "verify-required"
+			continue
+		case "cert-authority":
 			if o.CertAuthority {
 				return o, fmt.Errorf("multiple %q clauses", part)
 			}
@@ -381,15 +397,11 @@ func splitOptions(s string) ([]string, error) {
 
 // tokenIsOption checks if a token looks like an option.
 func tokenIsOption(s string) bool {
-	// This is the only standalone option not containing '='.
-	if s == "cert-authority" {
+	switch s {
+	case "cert-authority", "touch-required", "no-touch-required", "verify-required", "no-verify-required":
 		return true
 	}
-	// A string that matches [",=] should be an option.
-	if strings.ContainsAny(s, "\",=") {
-		return true
-	}
-	return false
+	return strings.ContainsAny(s, "\",=")
 }
 
 // isEscapedQuote reports whether s[i] is a backslash escaping a quote.

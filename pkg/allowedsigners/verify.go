@@ -44,21 +44,38 @@ func NamespaceConstraintResult(err error) (checked, matched bool) {
 	return false, false
 }
 
-// namespaceMode controls namespace matching.
-type namespaceMode int
+// NamespaceMode specifies how MatchSignature applies namespace restrictions.
+type NamespaceMode int
 
 const (
-	namespaceIgnored namespaceMode = iota
-	// namespaceChecked accepts unrestricted entries.
-	namespaceChecked
-	// namespaceRequired prefers a restricted entry anywhere in the file.
-	namespaceRequired
+	// NamespaceChecked checks an entry's restriction if it has one.
+	NamespaceChecked NamespaceMode = iota
+	// NamespaceIgnored skips namespace restrictions.
+	NamespaceIgnored
+	// NamespacePreferred prefers a matching restricted entry anywhere in the file.
+	NamespacePreferred
 )
 
-// MatchEntry finds the first entry matching given pubkey and optionally a principal.
-// Any namespace or time restriction defined by the entry will be validated.
+// MatchSignature matches the signing key, principal, namespace, time and FIDO
+// flags. It reports whether the selected entry restricted the namespace.
+// The caller must also verify the signature against the signed data.
+func (f *File) MatchSignature(
+	sig *sshsig.Signature, principal string, ts time.Time, mode NamespaceMode,
+) (*Entry, bool, error) {
+	if sig == nil || sig.PublicKey == nil || sig.Signature == nil {
+		return nil, false, fmt.Errorf("incomplete signature")
+	}
+	fields, err := sig.SecurityKeyFields()
+	if err != nil {
+		return nil, false, err
+	}
+	return f.matchEntry(sig.PublicKey, principal, sig.Namespace, ts, mode, fields)
+}
+
+// MatchEntry matches the public key, optional principal, namespace and time.
+// Use MatchSignature to enforce FIDO requirements when verifying a signature.
 func (f *File) MatchEntry(pk ssh.PublicKey, principal, ns string, ts time.Time) (*Entry, error) {
-	ent, _, err := f.matchEntry(pk, principal, ns, ts, namespaceChecked)
+	ent, _, err := f.matchEntry(pk, principal, ns, ts, NamespaceChecked, nil)
 	return ent, err
 }
 
@@ -68,7 +85,7 @@ func (f *File) MatchEntry(pk ssh.PublicKey, principal, ns string, ts time.Time) 
 func (f *File) MatchEntryIgnoringNamespace(
 	pk ssh.PublicKey, principal string, ts time.Time,
 ) (*Entry, error) {
-	ent, _, err := f.matchEntry(pk, principal, "", ts, namespaceIgnored)
+	ent, _, err := f.matchEntry(pk, principal, "", ts, NamespaceIgnored, nil)
 	return ent, err
 }
 
@@ -77,11 +94,12 @@ func (f *File) MatchEntryIgnoringNamespace(
 func (f *File) MatchEntryRestrictingNamespace(
 	pk ssh.PublicKey, principal, ns string, ts time.Time,
 ) (ent *Entry, restricted bool, err error) {
-	return f.matchEntry(pk, principal, ns, ts, namespaceRequired)
+	return f.matchEntry(pk, principal, ns, ts, NamespacePreferred, nil)
 }
 
 func (f *File) matchEntry(
-	pk ssh.PublicKey, principal, ns string, ts time.Time, mode namespaceMode,
+	pk ssh.PublicKey, principal, ns string, ts time.Time, mode NamespaceMode,
+	fields *sshsig.SecurityKeyFields,
 ) (*Entry, bool, error) {
 	// A caller's certificate may be incomplete, and then has no encoding.
 	if err := sshsig.CheckKeyType(pk); err != nil {
@@ -89,7 +107,7 @@ func (f *File) matchEntry(
 	}
 	var errs []string
 	var candidates, namespaceMatches, namespaceMismatches int
-	// First usable fallback for namespaceRequired.
+	// First usable fallback for NamespacePreferred.
 	var unrestricted *Entry
 	readCertificate := sync.OnceValue(func() *ssh.Certificate {
 		cert, err := sshsig.CertificateDetails(pk)
@@ -101,7 +119,10 @@ func (f *File) matchEntry(
 		return cert
 	})
 	checkCertificate := sync.OnceValue(func() error {
-		return sshsig.CertificateValidAt(pk, ts)
+		if err := sshsig.CertificateValidAt(pk, ts); err != nil {
+			return err
+		}
+		return checkCAConstraints(pk, readCertificate(), fields)
 	})
 	matchPublicKey := sync.OnceValue(func() func(ssh.PublicKey) bool {
 		return sshsig.PublicKeyMatcher(pk)
@@ -121,9 +142,6 @@ func (f *File) matchEntry(
 			}
 			authorizationErr = checkCertificate()
 			if authorizationErr == nil {
-				authorizationErr = caSignatureAllowed(cert)
-			}
-			if authorizationErr == nil {
 				authorizationErr = ent.authorizePrincipal(cert, principal)
 			}
 		} else if !matchPublicKey()(ent.PublicKey) {
@@ -133,7 +151,7 @@ func (f *File) matchEntry(
 		if authorizationErr != nil {
 			errs = append(errs, ent.Location()+": certificate not authorized: "+authorizationErr.Error())
 		}
-		restricted := mode != namespaceIgnored && len(ent.Options.Namespaces) > 0
+		restricted := mode != NamespaceIgnored && len(ent.Options.Namespaces) > 0
 		if restricted {
 			if !patternsMatch(ent.Options.Namespaces, ns) {
 				namespaceMismatches++
@@ -145,6 +163,16 @@ func (f *File) matchEntry(
 		if authorizationErr != nil {
 			continue
 		}
+		if fields != nil {
+			if ent.Options.TouchRequired && !fields.UserPresence() {
+				errs = append(errs, ent.Location()+": user presence required")
+				continue
+			}
+			if ent.Options.VerifyRequired && !fields.UserVerification() {
+				errs = append(errs, ent.Location()+": user verification required")
+				continue
+			}
+		}
 		if ent.Options.ValidAfter != nil && ts.Before(*ent.Options.ValidAfter) {
 			errs = append(errs, ent.Location()+": not yet valid")
 			continue
@@ -153,7 +181,7 @@ func (f *File) matchEntry(
 			errs = append(errs, ent.Location()+": expired")
 			continue
 		}
-		if mode == namespaceRequired && !restricted {
+		if mode == NamespacePreferred && !restricted {
 			if unrestricted == nil {
 				unrestricted = ent
 			}
@@ -183,11 +211,18 @@ func (e *Entry) matchesCA(cert *ssh.Certificate) bool {
 		sshsig.PublicKeyEqual(e.PublicKey, cert.SignatureKey)
 }
 
-// caSignatureAllowed refuses a CA signature with the legacy ssh-rsa SHA-1
-// algorithm, whose collisions would let a forged certificate reuse it.
-func caSignatureAllowed(cert *ssh.Certificate) error {
+// checkCAConstraints applies only when an entry trusts the issuing CA.
+// Principal lookup has no verified signature flags to check.
+func checkCAConstraints(pk ssh.PublicKey, cert *ssh.Certificate, fields *sshsig.SecurityKeyFields) error {
 	if cert.Signature != nil && cert.Signature.Format == ssh.KeyAlgoRSA {
 		return fmt.Errorf("certificate signed with disallowed algorithm %q", ssh.KeyAlgoRSA)
+	}
+	required, err := sshsig.CertificateVerifyRequired(pk)
+	if err != nil {
+		return err
+	}
+	if required && fields != nil && !fields.UserVerification() {
+		return fmt.Errorf("certificate requires user verification")
 	}
 	return nil
 }
@@ -217,7 +252,7 @@ func (e *Entry) CertificatePrincipals(pk ssh.PublicKey) []string {
 		return nil
 	}
 	cert, err := sshsig.CertificateDetails(pk)
-	if err != nil || !e.matchesCA(cert) || caSignatureAllowed(cert) != nil {
+	if err != nil || !e.matchesCA(cert) || checkCAConstraints(pk, cert, nil) != nil {
 		return nil
 	}
 	return e.matchingPrincipals(cert)

@@ -63,6 +63,12 @@ type Options struct {
 
 	// CertAuthority makes the key a CA for user certificates.
 	CertAuthority bool
+
+	// TouchRequired requires a FIDO signature to report user presence.
+	TouchRequired bool
+
+	// VerifyRequired requires a FIDO signature to report user verification.
+	VerifyRequired bool
 }
 
 // Location returns the entry's line, qualified by its source if named.

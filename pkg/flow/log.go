@@ -50,6 +50,8 @@ func (v entryValue) LogValue() slog.Value {
 		slog.String("principal", v.ent.Principal),
 		slog.String("type", v.ent.KeyType),
 		slog.String("fingerprint", ssh.FingerprintSHA256(v.ent.PublicKey)),
+		slog.Bool("touch_required", v.ent.Options.TouchRequired),
+		slog.Bool("verify_required", v.ent.Options.VerifyRequired),
 		slog.String("namespaces", strings.Join(v.ent.Options.Namespaces, ",")),
 		slog.String("valid_after", timeText(v.ent.Options.ValidAfter)),
 		slog.String("valid_before", timeText(v.ent.Options.ValidBefore)),

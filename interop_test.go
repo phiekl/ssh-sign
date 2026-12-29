@@ -2196,3 +2196,108 @@ func TestSmallRSAKeysMatchOpenSSH(t *testing.T) {
 		})
 	}
 }
+
+// TestSecurityKeyRequirements uses real authenticator signatures. The SSHSIG
+// signed data stays the same when the key is presented in a user certificate.
+func TestSecurityKeyRequirements(t *testing.T) {
+	const data = "hello\n"
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caLine := sshsig.PublicKeyString(ca.PublicKey())
+	for _, tt := range []struct {
+		name, armored, options, critical string
+		direct, fallback                 bool
+		wantError                        string
+	}{
+		{name: "default", armored: sshtest.SKNoTouch},
+		{name: "missing touch", armored: sshtest.SKNoTouch, options: "touch-required", wantError: "user presence"},
+		{name: "touch", armored: sshtest.SKTouched, options: "touch-required"},
+		{name: "no touch", armored: sshtest.SKNoTouch, options: "no-touch-required"},
+		{name: "missing verification", armored: sshtest.SKTouched, options: "verify-required", wantError: "user verification"},
+		{name: "no verification", armored: sshtest.SKTouched, options: "no-verify-required"},
+		{name: "both", armored: sshtest.SKVerified, options: "touch-required,verify-required"},
+		{name: "CA requires touch", armored: sshtest.SKNoTouch, options: "cert-authority,touch-required", wantError: "user presence"},
+		{name: "certificate requires verification", armored: sshtest.SKTouched, options: "cert-authority",
+			critical: "verify-required", wantError: "user verification"},
+		{name: "entry cannot waive certificate requirement", armored: sshtest.SKTouched,
+			options: "cert-authority,no-verify-required", critical: "verify-required", wantError: "user verification"},
+		{name: "verified certificate", armored: sshtest.SKVerified, options: "cert-authority", critical: "verify-required"},
+		{name: "direct certificate", armored: sshtest.SKTouched, direct: true, critical: "verify-required"},
+		{name: "unsupported critical option", armored: sshtest.SKVerified, options: "cert-authority",
+			critical: "force-command", wantError: "unsupported critical option"},
+		{name: "later entry", armored: sshtest.SKNoTouch, options: "touch-required", fallback: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sig, err := sshsig.SignatureRead(strings.NewReader(tt.armored))
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := sshsig.PublicKeyString(sig.PublicKey)
+			if tt.direct || strings.Contains(tt.options, "cert-authority") {
+				cert := &ssh.Certificate{
+					Key: sig.PublicKey, CertType: ssh.UserCert,
+					ValidPrincipals: []string{"alice"}, ValidBefore: ssh.CertTimeInfinity,
+				}
+				if tt.critical != "" {
+					cert.CriticalOptions = map[string]string{tt.critical: ""}
+				}
+				if err := sshtest.SignCert(cert, ca); err != nil {
+					t.Fatal(err)
+				}
+				sig.PublicKey = cert
+				key = caLine
+				if tt.direct {
+					key = sshsig.PublicKeyString(cert)
+				}
+			}
+			dir := t.TempDir()
+			allowed, signature := filepath.Join(dir, "allowed"), filepath.Join(dir, "sig")
+			if err := os.WriteFile(signature, sshsig.Armor(sig), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			entry := tt.options + " " + key
+			if tt.fallback {
+				entry += "\nalice " + key
+			}
+			writeAllowedSigner(t, allowed, "alice", entry)
+			file := filepath.Join(dir, "data")
+			if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out, stderr, code := run(t, "verify", "-j", "-a", allowed, "-s", signature,
+				"-p", "alice", "-n", "file", "-f", file)
+			result, _ := decodeJSON(t, out)["result"].(map[string]any)
+			if (code == 0) != (tt.wantError == "") || !strings.Contains(out, tt.wantError) ||
+				result["verification"] != "valid" {
+				t.Errorf("verify exited %d, stdout = %q, stderr = %q, want error %q", code, out, stderr, tt.wantError)
+			}
+			find := []string{"-Y", "find-principals", "-s", signature, "-f", allowed}
+			found, stderr, code := run(t, find...)
+			wantFound := tt.critical != "force-command"
+			if (code == 0) != wantFound || wantFound && found != "alice\n" {
+				t.Errorf("find-principals exited %d, stdout = %q, stderr = %q", code, found, stderr)
+			}
+			t.Run("OpenSSH", func(t *testing.T) {
+				keygen := requireProgram(t, "ssh-keygen")
+				if !keygenSupportsTouchRequired(t, keygen, caLine) {
+					t.Skip("ssh-keygen lacks OpenSSH 10.7 security key options")
+				}
+				out, code := runProgramStatus(t, data, keygen, "-Y", "verify", "-f", allowed,
+					"-s", signature, "-I", "alice", "-n", "file")
+				if (code == 0) != (tt.wantError == "") {
+					t.Errorf("ssh-keygen -Y verify exited %d: %s", code, out)
+				}
+				out, code = runProgramStatus(t, "", keygen, find...)
+				if (code == 0) != wantFound || wantFound && out != found {
+					t.Errorf("ssh-keygen -Y find-principals exited %d: %s", code, out)
+				}
+			})
+		})
+	}
+}

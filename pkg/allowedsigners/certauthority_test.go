@@ -296,6 +296,41 @@ func TestMatchEntryCertAuthorityRejectsSHA1RSASignatures(t *testing.T) {
 	}
 }
 
+func TestCriticalOptionsApplyOnlyWhenTrustingTheCA(t *testing.T) {
+	ca := newSigner(t)
+	for _, tt := range []struct {
+		name, value string
+		allowed     bool
+	}{
+		{"verify-required", "", true},
+		{"verify-required", "yes", false},
+		{"force-command", "true", false},
+		{"source-address", "192.0.2.1", false},
+		{"unknown", "", false},
+	} {
+		t.Run(tt.name+" "+tt.value, func(t *testing.T) {
+			cert := issue(t, ca, "alice")
+			cert.CriticalOptions = map[string]string{tt.name: tt.value}
+			cert.Extensions = map[string]string{"example": "ok"}
+			if err := sshtest.SignCert(cert, ca); err != nil {
+				t.Fatal(err)
+			}
+			f := parseLines(t, "* cert-authority "+keyLine(ca.PublicKey()), "alice "+keyLine(cert))
+			want := &f.Entries[1]
+			if tt.allowed {
+				want = &f.Entries[0]
+			}
+			got, err := f.MatchEntry(cert, "alice", "file", at(t, "2026-06-01"))
+			if err != nil || got != want {
+				t.Errorf("MatchEntry() = %v, %v, want line %d", got, err, want.Line)
+			}
+			if names := f.Entries[0].CertificatePrincipals(cert); (len(names) != 0) != tt.allowed {
+				t.Errorf("CertificatePrincipals() = %q, want allowed = %v", names, tt.allowed)
+			}
+		})
+	}
+}
+
 func TestCertificatePrincipals(t *testing.T) {
 	ca := newSigner(t)
 	cert := issue(t, ca, "alice@example.com", "bob@example.com", "carol@example.org")

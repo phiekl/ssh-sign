@@ -69,7 +69,7 @@ the signature must match the expected namespace and satisfy any
 **namespaces=** restriction in the entry. Without **-n** or **-N**, a matching
 entry with a **namespaces=** restriction is required. Restricted entries take
 precedence over unrestricted entries in this mode. **-N** skips both
-namespace checks. Key, principal and time checks still apply.
+namespace checks. Key, principal, time and FIDO checks still apply.
 
 - **-a**, **--allowed-signers-file** *file* | **@***name*: Read allowed signers
   from a path or a configured file. **@work** selects **signers/work.conf**.

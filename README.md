@@ -34,7 +34,8 @@ for another.
 An allowed signers file tells `verify` which keys to trust and which principals
 they can sign for. Principals are usually email addresses. An entry can also
 trust a certificate authority to vouch for user certificates, and limit a key
-to certain namespaces or a time window.
+to certain namespaces or a time window. For FIDO keys, `touch-required` and
+`verify-required` can require user presence and user verification.
 
 Pass `-n` to require a specific namespace. Any `namespaces=` restriction in
 the matching entry still applies. Use `-N` to skip namespace checks entirely.

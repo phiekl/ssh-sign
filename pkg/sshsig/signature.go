@@ -182,6 +182,16 @@ const (
 	skFlagBackedUp         = 0x10
 )
 
+// UserPresence reports whether the authenticator set the presence flag.
+func (f SecurityKeyFields) UserPresence() bool {
+	return f.Flags&skFlagUserPresence != 0
+}
+
+// UserVerification reports whether the authenticator set the verification flag.
+func (f SecurityKeyFields) UserVerification() bool {
+	return f.Flags&skFlagUserVerification != 0
+}
+
 // SecurityKeyInfo is a human-readable representation of SecurityKeyFields.
 // The booleans decode Flags so callers need not know its bit positions.
 // FlagsText derives its labels from Flags even if the booleans disagree.
@@ -197,8 +207,8 @@ type SecurityKeyInfo struct {
 func newSecurityKeyInfo(fields *SecurityKeyFields) *SecurityKeyInfo {
 	return &SecurityKeyInfo{
 		Flags:            fmt.Sprintf("0x%02x", fields.Flags),
-		UserPresence:     fields.Flags&skFlagUserPresence != 0,
-		UserVerification: fields.Flags&skFlagUserVerification != 0,
+		UserPresence:     fields.UserPresence(),
+		UserVerification: fields.UserVerification(),
 		BackupEligible:   fields.Flags&skFlagBackupEligible != 0,
 		BackedUp:         fields.Flags&skFlagBackedUp != 0,
 		Counter:          fields.Counter,

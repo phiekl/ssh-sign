@@ -254,21 +254,14 @@ func matchSigner(
 	opts *VerifyOpts, parsed *allowedsigners.File,
 	sig *sshsig.Signature, timestamp time.Time,
 ) (ent *allowedsigners.Entry, restricted bool, err error) {
+	mode := allowedsigners.NamespaceChecked
 	switch {
 	case opts.NoNamespace:
-		ent, err = parsed.MatchEntryIgnoringNamespace(
-			sig.PublicKey, opts.Principal, timestamp,
-		)
+		mode = allowedsigners.NamespaceIgnored
 	case opts.Namespace == "":
-		// Prefer an entry that supplies namespace policy.
-		ent, restricted, err = parsed.MatchEntryRestrictingNamespace(
-			sig.PublicKey, opts.Principal, sig.Namespace, timestamp,
-		)
-	default:
-		ent, err = parsed.MatchEntry(
-			sig.PublicKey, opts.Principal, sig.Namespace, timestamp,
-		)
+		mode = allowedsigners.NamespacePreferred
 	}
+	ent, restricted, err = parsed.MatchSignature(sig, opts.Principal, timestamp, mode)
 	switch {
 	case err != nil:
 		cli.Debug(opts.Log, cli.LevelDebug1, "verify: allowed signers rejected the signer",

@@ -827,14 +827,19 @@ func reencodeCertificate(t *testing.T, subject ssh.PublicKey, resign bool) []byt
 		t.Fatalf("signing certificate: %v", err)
 	}
 
+	return reencodeOption(t, cert, ca, "permit-pty", resign)
+}
+
+func reencodeOption(t *testing.T, cert *ssh.Certificate, ca ssh.Signer, name string, resign bool) []byte {
+	t.Helper()
 	field := func(payload string) []byte {
-		return ssh.Marshal(struct{ B []byte }{ssh.Marshal(struct{ N, P string }{"permit-pty", payload})})
+		return ssh.Marshal(struct{ B []byte }{ssh.Marshal(struct{ N, P string }{name, payload})})
 	}
 	blob := cert.Marshal()
 	sigField := ssh.Marshal(struct{ B []byte }{ssh.Marshal(cert.Signature)})
 	signed := bytes.Replace(blob[:len(blob)-len(sigField)], field(""), field("\x00\x00\x00\x00"), 1)
 	if bytes.Equal(signed, blob[:len(blob)-len(sigField)]) {
-		t.Fatal("extension field not found")
+		t.Fatal("option field not found")
 	}
 	if resign {
 		sig, err := ca.Sign(rand.Reader, signed)
@@ -844,6 +849,22 @@ func reencodeCertificate(t *testing.T, subject ssh.PublicKey, resign bool) []byt
 		sigField = ssh.Marshal(struct{ B []byte }{ssh.Marshal(sig)})
 	}
 	return append(signed, sigField...)
+}
+
+func TestCertificateVerifyRequiredRejectsAnEncodedEmptyValue(t *testing.T) {
+	cert := testCertificate(t, ssh.UserCert, 0, ssh.CertTimeInfinity)
+	cert.CriticalOptions = map[string]string{"verify-required": ""}
+	ca := newSigner(t)
+	if err := sshtest.SignCert(cert, ca); err != nil {
+		t.Fatal(err)
+	}
+	pk, err := ParsePublicKeyBlob(reencodeOption(t, cert, ca, "verify-required", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CertificateVerifyRequired(pk); err == nil {
+		t.Error("CertificateVerifyRequired() accepted a nonempty payload")
+	}
 }
 
 // The CA signs the received bytes, which Go's Marshal may not reproduce.

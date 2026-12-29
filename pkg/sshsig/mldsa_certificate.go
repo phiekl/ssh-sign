@@ -17,33 +17,9 @@ import (
 // or a DSA CA.
 func parseCertificateWithMLDSA(blob []byte) (*Certificate, error) {
 	blob = bytes.Clone(blob)
-	var prefix struct {
-		Algorithm string
-		Nonce     []byte
-		Rest      []byte `ssh:"rest"`
-	}
-	if err := ssh.Unmarshal(blob, &prefix); err != nil {
-		return nil, fmt.Errorf("invalid ML-DSA certificate: %w", err)
-	}
-	key, rest, err := parseCertificateSubject(prefix.Algorithm, prefix.Rest)
+	nonce, key, wire, err := readCertificateWire(blob)
 	if err != nil {
-		return nil, fmt.Errorf("invalid ML-DSA certificate subject: %w", err)
-	}
-	var wire struct {
-		Serial          uint64
-		CertType        uint32
-		KeyID           string
-		Principals      []byte
-		ValidAfter      uint64
-		ValidBefore     uint64
-		CriticalOptions []byte
-		Extensions      []byte
-		Reserved        []byte
-		SignatureKey    []byte
-		Signature       []byte
-	}
-	if err := ssh.Unmarshal(rest, &wire); err != nil {
-		return nil, fmt.Errorf("invalid ML-DSA certificate: %w", err)
+		return nil, err
 	}
 	ca, err := parseCertificateCA(wire.SignatureKey)
 	if err != nil {
@@ -63,7 +39,7 @@ func parseCertificateWithMLDSA(blob []byte) (*Certificate, error) {
 		return nil, fmt.Errorf("invalid trailing data in certificate signature")
 	}
 	cert := &ssh.Certificate{
-		Nonce:        prefix.Nonce,
+		Nonce:        nonce,
 		Key:          key,
 		Serial:       wire.Serial,
 		CertType:     wire.CertType,
@@ -94,6 +70,45 @@ func parseCertificateWithMLDSA(blob []byte) (*Certificate, error) {
 		return nil, fmt.Errorf("invalid certificate extensions: %w", err)
 	}
 	return &Certificate{cert: cert, blob: blob}, nil
+}
+
+type certificateWire struct {
+	Serial          uint64
+	CertType        uint32
+	KeyID           string
+	Principals      []byte
+	ValidAfter      uint64
+	ValidBefore     uint64
+	CriticalOptions []byte
+	Extensions      []byte
+	Reserved        []byte
+	SignatureKey    []byte
+	Signature       []byte
+}
+
+// readCertificateWire leaves the critical options in their signed form.
+func readCertificateWire(blob []byte) ([]byte, ssh.PublicKey, *certificateWire, error) {
+	var prefix struct {
+		Algorithm string
+		Nonce     []byte
+		Rest      []byte `ssh:"rest"`
+	}
+	if err := ssh.Unmarshal(blob, &prefix); err != nil {
+		return nil, nil, nil, fmt.Errorf("invalid certificate: %w", err)
+	}
+	kind := "certificate"
+	if isMLDSACertificateType(prefix.Algorithm) {
+		kind = "ML-DSA certificate"
+	}
+	key, rest, err := parseCertificateSubject(prefix.Algorithm, prefix.Rest)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("invalid %s subject: %w", kind, err)
+	}
+	var wire certificateWire
+	if err := ssh.Unmarshal(rest, &wire); err != nil {
+		return nil, nil, nil, fmt.Errorf("invalid %s: %w", kind, err)
+	}
+	return prefix.Nonce, key, &wire, nil
 }
 
 // Each subject field uses an SSH length prefix, including the RSA and DSA

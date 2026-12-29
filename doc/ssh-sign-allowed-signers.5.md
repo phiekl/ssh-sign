@@ -9,8 +9,8 @@ SPDX-License-Identifier: MIT
 List trusted SSH signing keys and their restrictions.
 
 An allowed signers file lists trusted public keys, the identities they may sign
-as, and any namespace or time restrictions. The format can be parsed by both
-`ssh-sign verify -a <file>` and `ssh-keygen -Y verify -f <file>`.
+as, and any restrictions on their use. Both `ssh-sign verify -a <file>` and
+`ssh-keygen -Y verify -f <file>` read this format.
 
 ## Line format
 
@@ -19,7 +19,7 @@ principals [options] keytype keyblob [comment...]
 ```
 
 - **principals**: List of identity patterns, such as an email address.
-- **options**: Optional namespace or validity restrictions.
+- **options**: Restrictions on the key or a declaration that it is a CA.
 - **keytype**: Public key type, such as `ssh-ed25519`.
 - **keyblob**: Base64-encoded public key in `authorized_keys` form.
 - **comment**: Optional descriptive text, ignored.
@@ -116,6 +116,11 @@ inside values: `namespaces="a b"` is valid, but `namespaces="a", "b"` is not.
 - **namespaces="LIST"**: Limits the signature namespaces accepted for this key.
 - **valid-after="TIME"**: Applies from this time onwards, inclusive.
 - **valid-before="TIME"**: Applies up to this time, inclusive.
+- **touch-required**: Requires a FIDO signature to report user presence.
+- **verify-required**: Requires a FIDO signature to report user verification,
+  for example by a PIN or fingerprint.
+- **no-touch-required**, **no-verify-required**: Leave the respective flag
+  optional, which is the default.
 - **cert-authority**: Trusts the key as a CA that signs user certificates.
   See [Certificate authorities](#certificate-authorities) under KEY.
 
@@ -126,7 +131,13 @@ alice@example.com namespaces="git,file",valid-after="20260101Z" ssh-ed25519 AAAA
 ```
 
 The line is skipped if an option is repeated, an option is unsupported, or
-`valid-before` is at or before `valid-after`.
+`valid-before` is at or before `valid-after`. A requirement and its `no-` form
+count as a repeated option.
+
+OpenSSH 10.7 added the four FIDO options. They apply to the signature on the
+data, including when a CA certifies the signing key. They have no effect on
+signatures made with other key types. Older versions of OpenSSH skip lines
+that use these options.
 
 Namespace patterns use the same syntax as principal patterns. For example,
 `namespaces="file-*,!file-secret"` allows names starting with `file-`, except
@@ -161,7 +172,7 @@ CA key.
 
 To trust a certificate, give its type and encoded data. It must be a user
 certificate valid at verification time, with a valid CA signature. Its own
-principals are not checked.
+principals and critical options are not checked when you trust it directly.
 
 ### Certificate authorities
 
@@ -182,6 +193,11 @@ checks each name against the entire pattern list, including exclusions.
 Like OpenSSH 10.7, it skips empty names and names containing commas or ASCII
 control characters. At least one name must remain for the entry to match.
 These limits on listing names do not apply to a name requested with `-p`.
+
+A CA entry rejects certificates with critical options other than
+`verify-required` with no data. That option requires a FIDO signature to
+report user verification even if the entry says `no-verify-required`.
+Noncritical certificate extensions impose no restrictions.
 
 Supported CA keys include `ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`
 and the hybrid key types `ssh-mldsa44-ed25519` and `ssh-mldsa87-p384`.
@@ -211,7 +227,9 @@ conditions:
    principal without `-p`.
 3. The entry's `namespaces=` restriction, if any, permits the signature's
    namespace. `-N` skips this.
-4. The verification time falls within the entry's validity window. Use `-t`
+4. For a FIDO signature, the flags meet any requirements in the entry and
+   any that apply through a CA.
+5. The verification time falls within the entry's validity window. Use `-t`
    to set this time. The default is the current time.
 
 With `-n` or `-N`, the first matching entry is used. Without either flag, a
@@ -237,8 +255,9 @@ bug.
   separator in the principals field.
 - **Other non-printable characters or invalid UTF-8**: Line skipped by
   `ssh-sign`. `ssh-keygen` may accept them as literal bytes.
-- **Repeated cert-authority**: Line skipped by `ssh-sign`, as for any
-  repeated option. `ssh-keygen` applies the option.
+- **Repeated flags**: `ssh-sign` skips lines with repeated options.
+  `ssh-keygen` accepts repeated `cert-authority` flags and applies the last
+  setting for each FIDO requirement.
 - **cert-authority with a certificate key**: Line skipped by `ssh-sign`.
   `ssh-keygen` uses the certificate's plain key as the CA.
 

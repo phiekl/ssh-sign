@@ -27,6 +27,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
+	"pxy.se/go/ssh-sign/internal/sshtest"
 	"pxy.se/go/ssh-sign/pkg/sshsig"
 )
 
@@ -732,7 +733,7 @@ func TestInspectTextAndJSONAgreeOnFields(t *testing.T) {
 func TestInspectShowsSecurityKeyFields(t *testing.T) {
 	dir := t.TempDir()
 	signature := filepath.Join(dir, "sk.sig")
-	if err := os.WriteFile(signature, []byte(skVerifiedSignature), 0o600); err != nil {
+	if err := os.WriteFile(signature, []byte(sshtest.SKVerified), 0o600); err != nil {
 		t.Fatalf("writing signature: %v", err)
 	}
 
@@ -1537,17 +1538,6 @@ func TestLandlockKeepsTimestampsLocal(t *testing.T) {
 		t.Errorf("stdout = %q, want a valid verification", stdout)
 	}
 }
-
-// skVerifiedSignature is a security-key signature made with -O verify-required,
-// so its flags carry both user presence and user verification.
-const skVerifiedSignature = `-----BEGIN SSH SIGNATURE-----
-U1NIU0lHAAAAAQAAAEoAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAAAgQYSR0Z
-zcrro/7SvnX85lti6ndNRci/QTed2jeW6cEhgAAAAEc3NoOgAAAARmaWxlAAAAAAAAAAZz
-aGE1MTIAAABnAAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAQHokh8iKa9Kg5e
-Y5ATRFEmafGGcAIP73iEVG1oBpCOmXY2ydEexu0nKP89JJ8q2d93r9RhymmXMF+6+aFiGN
-xAkFAAAADQ==
------END SSH SIGNATURE-----
-`
 
 // writeConfig writes a config file to a new directory named by
 // SSH_SIGN_CONFIG_DIR and returns the file's path.
