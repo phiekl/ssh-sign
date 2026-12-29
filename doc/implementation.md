@@ -102,9 +102,11 @@ are not compared.
 
 `TestRevokedKeysMatchOpenSSH` compares text lists and KRLs with
 `ssh-keygen -Y verify -r` in the same way, for a plain signer key and for
-certificates. The KRL cases cover keys, fingerprints, certificate serials,
-serial ranges and key IDs. `TestRevokedKeyTypesMatchOpenSSH` revokes signers
-and CAs of each supported key type through both kinds of list.
+certificates. The text cases include NUL bytes before a key and in comments.
+OpenSSH 10.7 rejects these lists. Older versions stop reading each line at
+the first NUL byte. The KRL cases cover keys, fingerprints, certificate
+serials, serial ranges and key IDs. `TestRevokedKeyTypesMatchOpenSSH` revokes
+signers and CAs of each supported key type through both kinds of list.
 
 `TestSmallRSAKeysMatchOpenSSH` compares RSA keys under OpenSSH's 1024-bit
 minimum as signers, certificate subjects and CAs, allowed signers entries and

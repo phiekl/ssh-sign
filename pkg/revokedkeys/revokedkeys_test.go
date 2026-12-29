@@ -132,6 +132,9 @@ func TestParseFailsClosed(t *testing.T) {
 		"type mismatch":     "ssh-rsa " + blob + "\n",
 		"options":           "cert-authority " + user + "\n",
 		"bad base64":        "ssh-ed25519 not-base64!\n",
+		"NUL in comment":    "# comment\x00\n",
+		"NUL after key":     user + " comment\x00",
+		"NUL before key":    "\x00" + user,
 		"KRL":               "SSHKRL\n\x00" + strings.Repeat("\x00", 16),
 	}
 	for name, content := range tests {

@@ -95,6 +95,9 @@ func parseText(r io.Reader, source string) (*List, error) {
 	n := 0
 	for sc.Scan() {
 		n++
+		if bytes.IndexByte(sc.Bytes(), 0) >= 0 {
+			return nil, fmt.Errorf("%s: line contains a NUL byte", helper.Location(source, n))
+		}
 		line := strings.TrimLeft(sc.Text(), " \t")
 		if line == "" || line[0] == '#' {
 			continue

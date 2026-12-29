@@ -283,9 +283,9 @@ in **ssh-keygen**(1) for the syntax.
 Verification fails if a list cannot be read or parsed. Parse errors include
 invalid keys, unsupported key types such as **ssh-dss** (DSA), certificates
 with invalid CA signatures or RSA CA keys smaller than 1024 bits, and KRLs
-with unsupported critical extensions or signature sections. A text list line
-starting with a NUL byte is also a parse error in **ssh-sign**. **ssh-keygen**
-ignores such lines.
+with unsupported critical extensions or signature sections. Like OpenSSH 10.7,
+**ssh-sign** rejects a text list that contains a NUL byte anywhere, including
+in a comment.
 
 Like **ssh-keygen**, **ssh-sign** skips a text list line with an RSA key
 smaller than 1024 bits, or a certificate of one, instead of failing. The

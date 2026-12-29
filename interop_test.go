@@ -50,6 +50,16 @@ func requireKeyType(t *testing.T, keygen, keyType string) {
 	}
 }
 
+// keygenSupportsTouchRequired probes for OpenSSH 10.7's SSHSIG changes
+// using the ssh-keygen binary that runs the comparison.
+func keygenSupportsTouchRequired(t *testing.T, keygen, keyLine string) bool {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "allowed_signers")
+	writeAllowedSigner(t, path, "alice", "touch-required "+keyLine)
+	_, code := runProgramStatus(t, "", keygen, "-Y", "match-principals", "-I", "alice", "-f", path)
+	return code == 0
+}
+
 func runProgram(t *testing.T, stdin string, program string, args ...string) string {
 	t.Helper()
 	command := exec.Command(program, args...)
@@ -1235,6 +1245,7 @@ func TestRevokedKeysMatchOpenSSH(t *testing.T) {
 	})
 
 	dsaLine := dsaKeyLine(t)
+	legacy := !keygenSupportsTouchRequired(t, keygen, keyLine)
 	tests := []struct {
 		name, content string
 		// revokedPlain and revokedCert report which signatures are rejected.
@@ -1266,7 +1277,11 @@ func TestRevokedKeysMatchOpenSSH(t *testing.T) {
 		{name: "options", content: "cert-authority " + otherLine + "\n",
 			revokedPlain: true, revokedCert: true},
 		{name: "NUL starts a line", content: "\x00" + otherLine + "\n",
-			revokedPlain: true, revokedCert: true, stricter: true},
+			revokedPlain: true, revokedCert: true, stricter: legacy},
+		{name: "NUL in a comment", content: "# revoked\x00\n",
+			revokedPlain: true, revokedCert: true, stricter: legacy},
+		{name: "NUL after a key", content: otherLine + " comment\x00",
+			revokedPlain: true, revokedCert: true, stricter: legacy},
 	}
 
 	check := func(t *testing.T, path string, signature string, wantRevoked, stricter bool) {
