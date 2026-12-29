@@ -186,30 +186,12 @@ func verifyWithOpenSSH(
 	)
 }
 
-// openSSHRefusesCA reports whether ssh-keygen -Y verify refuses a certificate
-// signature for its CA signature algorithm. OpenSSH does not allow
-// ssh-mldsa87-p384 CAs yet (as of openssh-portable ad8bbb130), while ssh-sign
-// does. Other failures are fatal.
-func openSSHRefusesCA(t *testing.T, keygen, caType, allowed, signature, principal, data string) bool {
-	t.Helper()
-	out, code := runProgramStatus(t, data, keygen, "-Y", "verify",
-		"-f", allowed, "-I", principal, "-n", "file", "-s", signature)
-	if code == 0 {
-		return false
-	}
-	if caType != "mldsa87-p384" ||
-		!strings.Contains(out, "certificate signed with disallowed algorithm "+sshsig.KeyAlgoMLDSA87P384) {
-		t.Fatalf("ssh-keygen -Y verify exited %d: %s", code, out)
-	}
-	return true
-}
-
 func TestBidirectionalOpenSSHInterop(t *testing.T) {
 	keygen := requireProgram(t, "ssh-keygen")
 	sshAdd := requireProgram(t, "ssh-add")
 	startRealSSHAgent(t)
 
-	// OpenSSH 10.6 added mldsa44-ed25519, and later versions mldsa87-p384.
+	// OpenSSH 10.6 added mldsa44-ed25519 and 10.7 added mldsa87-p384.
 	for _, keyType := range []string{"ed25519", "rsa", "ecdsa", "mldsa44-ed25519", "mldsa87-p384"} {
 		t.Run(keyType, func(t *testing.T) {
 			if strings.HasPrefix(keyType, "mldsa") {
@@ -986,9 +968,7 @@ func testMLDSACertificateInterop(t *testing.T, keygen, sshAdd, subjectType, caTy
 	}
 	for _, entry := range []string{"cert-authority " + caLine, certLine} {
 		writeAllowedSigner(t, allowed, principal, entry)
-		if openSSHRefusesCA(t, keygen, caType, allowed, ourSignature, principal, data) {
-			t.Logf("ssh-keygen refuses the %s CA", caType)
-		}
+		verifyWithOpenSSH(t, keygen, allowed, ourSignature, "file", principal, data)
 		stdout, stderr, code := run(t, "verify", "-a", allowed, "-f", dataPath,
 			"-s", signature, "-n", "file", "-p", principal)
 		if code != 0 || !strings.Contains(stdout, "verification   = valid") {
@@ -1510,7 +1490,7 @@ func testRevokedKeyType(t *testing.T, keygen, sshAdd, subjectType, caType string
 	runProgram(t, "", keygen, "-Y", "sign", "-f", key, "-n", "file", dataPath)
 	plainSig := dataPath + ".sig"
 	writeAllowedSigner(t, allowed, principal, keyLine+"\n* cert-authority "+caLine)
-	caRefused := openSSHRefusesCA(t, keygen, caType, allowed, certSig, principal, data)
+	verifyWithOpenSSH(t, keygen, allowed, certSig, "file", principal, data)
 
 	check := func(t *testing.T, path, signature string, wantRevoked bool) {
 		t.Helper()
@@ -1518,9 +1498,7 @@ func testRevokedKeyType(t *testing.T, keygen, sshAdd, subjectType, caType string
 			"-s", signature, "-n", "file", "-p", principal)
 		openSSHOutput, openSSHCode := runProgramStatus(t, data, keygen, "-Y", "verify",
 			"-f", allowed, "-r", path, "-I", principal, "-n", "file", "-s", signature)
-		// ssh-keygen refuses such a CA whatever the revocations.
-		openSSHRefused := caRefused && signature == certSig
-		if !openSSHRefused && (openSSHCode == 0) != !wantRevoked {
+		if (openSSHCode == 0) != !wantRevoked {
 			t.Errorf("%s: OpenSSH accepted = %v, want %v (OpenSSH output: %q)",
 				filepath.Base(signature), openSSHCode == 0, !wantRevoked, openSSHOutput)
 		}

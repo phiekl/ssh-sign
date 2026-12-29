@@ -212,9 +212,10 @@ second query fails, ssh-sign cannot report the effective ABI.
 `TestMLDSACertificateMatchesOpenSSH` checks signing and verification in both
 directions with OpenSSH. It covers hybrid subject keys certified by Ed25519,
 RSA, ECDSA and hybrid CAs, and conventional subject keys certified by hybrid
-CAs. The `ssh-mldsa87-p384` cases run only when `ssh-keygen` can generate
-those keys. The test allows `ssh-keygen -Y verify` to reject certificates
-issued by an `ssh-mldsa87-p384` CA under OpenSSH's `cert-authority` policy.
+CAs. The test skips key types that `ssh-keygen` cannot generate. For each
+supported combination, both tools must verify signatures when the allowed
+signers file lists the certificate directly or trusts its CA through a
+`cert-authority` entry.
 
 `ssh-sign` uses `golang.org/x/crypto/ssh` to parse `ssh-mldsa44-ed25519` public
 keys and verify their signatures. `pkg/sshsig` parses certificates with that
@@ -225,7 +226,7 @@ does. `ssh-sign` rejects the pure ML-DSA key types that `x/crypto` supports,
 matching OpenSSH.
 
 The `ssh-mldsa87-p384` implementation uses `crypto/mldsa` and
-`crypto/ecdsa` with SHA-384, following [OpenSSH's implementation](https://github.com/openssh/openssh-portable/blob/master/ssh-mldsa-ecdsa.c)
+`crypto/ecdsa` with SHA-384, following [OpenSSH 10.7](https://github.com/openssh/openssh-portable/blob/V_10_7_P1/ssh-mldsa-ecdsa.c)
 and the [SSH composite signature draft](https://datatracker.ietf.org/doc/html/draft-ietf-sshm-composite-sigs-01).
 Like OpenSSH, it requires the P-384 public point in uncompressed form and
 rejects negative values for ECDSA `r` and `s`. Each of `r` and `s` may have

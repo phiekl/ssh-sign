@@ -52,8 +52,8 @@ around. Alongside conventional key types such as `ssh-ed25519`, `ssh-rsa` and
 `ssh-mldsa44-ed25519` and `ssh-mldsa87-p384`. Both can be used as certificate
 subject keys and as CA keys.
 
-OpenSSH supports `ssh-mldsa44-ed25519` since 10.6. `ssh-mldsa87-p384` is not
-yet in an OpenSSH release.
+OpenSSH 10.6 added support for `ssh-mldsa44-ed25519`. OpenSSH 10.7 added
+support for `ssh-mldsa87-p384`.
 
 ### Signing Git commits and tags
 

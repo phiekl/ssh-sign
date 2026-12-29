@@ -23,9 +23,9 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 )
 
-// The testdata files were produced by OpenSSH master (December 2026), which
-// added ssh-mldsa87-p384: a key, signatures of goldenData, and a certificate
-// for the key issued by another ssh-mldsa87-p384 key.
+// A development build of OpenSSH from December 2026 produced the test files
+// before the 10.7 release. They contain an ssh-mldsa87-p384 key, signatures
+// of goldenData and a certificate issued by another ssh-mldsa87-p384 key.
 func readTestdata(t *testing.T, name string) string {
 	t.Helper()
 	data, err := os.ReadFile("testdata/" + name)

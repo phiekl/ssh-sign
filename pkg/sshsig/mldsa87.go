@@ -17,8 +17,8 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// KeyAlgoMLDSA87P384 is the hybrid post-quantum key type OpenSSH added after
-// 10.6. It follows OpenSSH's ssh-mldsa-ecdsa.c, which implements:
+// KeyAlgoMLDSA87P384 is the hybrid post-quantum key type added in OpenSSH
+// 10.7. It follows OpenSSH's ssh-mldsa-ecdsa.c, which implements:
 //
 //   - https://datatracker.ietf.org/doc/html/draft-ietf-sshm-composite-sigs-01
 //   - https://datatracker.ietf.org/doc/html/draft-ietf-lamps-pq-composite-sigs-18
