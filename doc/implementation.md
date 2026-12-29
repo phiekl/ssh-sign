@@ -12,6 +12,14 @@ and `golang.org/x/crypto/ssh`. The [interoperability tests](../interop_test.go)
 sign and verify in both directions with `ssh-keygen` and compare allowed
 signers behavior.
 
+GitHub Actions runs the suite with the runner's OpenSSH and again with
+`ssh-keygen`, `ssh-agent` and `ssh-add` built from OpenSSH 10.7p1. The
+10.7 job checks that `ssh-keygen` can generate `mldsa87-p384` keys before
+running the tests. It also builds the test authenticator for the FIDO cases.
+Local tests use the programs on `PATH` and skip unsupported key types.
+The comparisons probe for the `touch-required` option to distinguish
+OpenSSH 10.7 from earlier versions.
+
 ## FIDO security keys
 
 By default, `ssh-keygen -Y verify` and `ssh-sign` accept valid FIDO signatures
