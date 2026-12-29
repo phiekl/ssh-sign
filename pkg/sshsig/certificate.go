@@ -301,8 +301,11 @@ func parseKeyBlob(blob []byte) (ssh.PublicKey, error) {
 	return pk, nil
 }
 
-// maxCertificatePrincipals is OpenSSH's SSHKEY_CERT_MAX_PRINCIPALS.
-const maxCertificatePrincipals = 256
+// OpenSSH limits both the number of principals and the bytes in each name.
+const (
+	maxCertificatePrincipals = 256
+	maxPrincipalLength       = 65536
+)
 
 // checkCertificateFields applies OpenSSH's certificate type and string checks.
 // A final NUL byte is kept in the signed fields; see CertificateKeyID.
@@ -317,6 +320,9 @@ func checkCertificateFields(cert *ssh.Certificate) error {
 		return fmt.Errorf("certificate has more than %d principals", maxCertificatePrincipals)
 	}
 	for _, principal := range cert.ValidPrincipals {
+		if len(principal) > maxPrincipalLength {
+			return fmt.Errorf("certificate principal exceeds %d bytes", maxPrincipalLength)
+		}
 		if !helper.ValidCString(principal) {
 			return fmt.Errorf("certificate principal contains a NUL byte")
 		}

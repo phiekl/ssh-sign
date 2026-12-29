@@ -191,6 +191,7 @@ func TestGitVerificationMatchesOpenSSH(t *testing.T) {
 
 	for _, tt := range []struct {
 		name, branch, allowed, status, config string
+		legacyOrder                           bool
 	}{
 		{name: "exact", branch: "key", allowed: "alice@example.com " + keyLine, status: "G"},
 		{name: "pattern", branch: "key", allowed: "*@example.com " + keyLine, status: "G"},
@@ -210,7 +211,7 @@ func TestGitVerificationMatchesOpenSSH(t *testing.T) {
 		{name: "certificate authority", branch: "certificate",
 			allowed: "*@example.com cert-authority " + caLine, status: "G"},
 		{name: "certificate principal order", branch: "certificate",
-			allowed: "bob*,alice* cert-authority " + caLine, status: "G"},
+			allowed: "bob*,alice* cert-authority " + caLine, status: "G", legacyOrder: true},
 		{name: "certificate for other principal", branch: "certificate",
 			allowed: "carol@example.com cert-authority " + caLine, status: "U"},
 		{name: "certificate of revoked key", branch: "certificate",
@@ -227,6 +228,10 @@ func TestGitVerificationMatchesOpenSSH(t *testing.T) {
 			want := r.signature(t, keygen, config...)
 			if !strings.HasPrefix(want, tt.status+"|") {
 				t.Errorf("signature with ssh-keygen = %q, want status %s", want, tt.status)
+			}
+			if tt.legacyOrder && !keygenSupportsTouchRequired(t, keygen, keyLine) {
+				// Before 10.7 the pattern order selected Bob.
+				want = strings.Replace(want, "|bob@example.com|", "|alice@example.com|", 1)
 			}
 			if got := r.signature(t, binary, config...); got != want {
 				t.Errorf("signature = %q, ssh-keygen gives %q", got, want)

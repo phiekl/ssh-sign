@@ -70,11 +70,12 @@ func FindPrincipals(opts *FindPrincipalsOpts) ([]string, error) {
 		if i := slices.Index(principals, ""); i >= 0 {
 			principals = principals[:i]
 		}
+		// The caller prints one principal per line. Certificate principals
+		// were filtered when the entry was chosen.
+		principals = slices.DeleteFunc(principals, func(p string) bool {
+			return strings.ContainsFunc(p, unicode.IsControl)
+		})
 	}
-	// The caller prints one principal per line.
-	principals = slices.DeleteFunc(principals, func(p string) bool {
-		return strings.ContainsFunc(p, unicode.IsControl)
-	})
 	if len(principals) == 0 {
 		return nil, errors.New("the allowed signers entry for this key has no usable identities")
 	}

@@ -1017,6 +1017,31 @@ func testMLDSACertificateInterop(t *testing.T, keygen, sshAdd, subjectType, caTy
 	}
 }
 
+// Both tools report a name with a control character outside ASCII and do not
+// move on to a later entry.
+func TestFindPrincipalsNonASCIIControlMatchesOpenSSH(t *testing.T) {
+	keygen := requireProgram(t, "ssh-keygen")
+	sshAdd := requireProgram(t, "ssh-add")
+	startRealSSHAgent(t)
+	dir := t.TempDir()
+	key, ca := filepath.Join(dir, "key"), filepath.Join(dir, "ca")
+	dataPath, allowed := filepath.Join(dir, "data"), filepath.Join(dir, "allowed_signers")
+	if err := os.WriteFile(dataPath, []byte("data\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	generateOpenSSHKey(t, keygen, "ed25519", key)
+	caLine := generateOpenSSHKey(t, keygen, "ed25519", ca)
+	const name = "alice\u0085smith"
+	_, signature := signWithOpenSSHCertificate(t, keygen, sshAdd, ca, key, dataPath, "cert", "-n", name+",bob")
+	writeAllowedSigner(t, allowed, "a*", "cert-authority "+caLine+"\nbob cert-authority "+caLine)
+
+	args := []string{"-Y", "find-principals", "-s", signature, "-f", allowed}
+	want := runProgram(t, "", keygen, args...)
+	if got, stderr, code := run(t, args...); code != 0 || got != want || want != name+"\n" {
+		t.Errorf("find-principals exited %d with %q (stderr %q), ssh-keygen gives %q", code, got, stderr, want)
+	}
+}
+
 func TestCertAuthorityMatchesOpenSSH(t *testing.T) {
 	keygen := requireProgram(t, "ssh-keygen")
 	sshAdd := requireProgram(t, "ssh-add")
@@ -1138,20 +1163,20 @@ func TestCertAuthorityMatchesOpenSSH(t *testing.T) {
 		})
 	}
 
-	// Without -p, report what ssh-keygen -Y find-principals prints, except
-	// that ssh-keygen ignores exclusions there.
+	// Older ssh-keygen versions list matches for each pattern in turn.
+	legacy := !keygenSupportsTouchRequired(t, keygen, caLine)
 	for _, tt := range []struct {
-		principals, want string
-		stricter         bool
+		principals, want, before107 string
 	}{
-		{principals: "*", want: principals},
-		{principals: "alice@example.com,carol@example.com", want: "alice@example.com"},
-		{principals: "alice@example.com,*", want: principals},
-		{principals: "carol@example.com"},
-		{principals: "carol@example.com,,alice@example.com"},
-		{principals: "!alice@example.com"},
-		{principals: "!alice@example.com,*", want: "bob@example.com", stricter: true},
-		{principals: "!alice@example.com,!bob@example.com,*", stricter: true},
+		{"*", principals, principals},
+		{"alice@example.com,carol@example.com", "alice@example.com", "alice@example.com"},
+		{"bob*,alice*", principals, "bob@example.com,alice@example.com"},
+		{"alice@example.com,*", principals, "alice@example.com," + principals},
+		{"carol@example.com", "", ""},
+		{"carol@example.com,,alice@example.com", "alice@example.com", ""},
+		{"!alice@example.com", "", ""},
+		{"!alice@example.com,*", "bob@example.com", principals},
+		{"!alice@example.com,!bob@example.com,*", "", principals},
 	} {
 		t.Run("find-principals "+tt.principals, func(t *testing.T) {
 			line := tt.principals + " cert-authority " + caLine + "\n"
@@ -1162,27 +1187,23 @@ func TestCertAuthorityMatchesOpenSSH(t *testing.T) {
 				"-n", "file")
 			openSSHOutput, openSSHCode := runProgramStatus(t, "", keygen, "-Y", "find-principals",
 				"-f", allowed, "-s", good)
-			var got, found []string
+			var got, found string
 			if ourCode == 0 {
 				result, _ := decodeJSON(t, stdout)["result"].(map[string]any)
-				principal, _ := result["principal"].(string)
-				got = strings.Split(principal, ",")
+				got, _ = result["principal"].(string)
 			}
 			if openSSHCode == 0 {
-				found = strings.Fields(openSSHOutput)
-				slices.Sort(found)
-				found = slices.Compact(found)
+				found = strings.Join(strings.Fields(openSSHOutput), ",")
 			}
-			if strings.Join(got, ",") != tt.want {
-				t.Errorf("principals = %q, want %q", got, tt.want)
+			if got != tt.want || (ourCode == 0) != (tt.want != "") {
+				t.Errorf("principals = %q, exit %d, want %q", got, ourCode, tt.want)
 			}
-			if !tt.stricter && !slices.Equal(got, found) {
-				t.Errorf("principals = %q, OpenSSH found %q", got, found)
+			want := tt.want
+			if legacy {
+				want = tt.before107
 			}
-			for _, p := range got {
-				if !slices.Contains(found, p) {
-					t.Errorf("principal %q not found by OpenSSH (output: %q)", p, openSSHOutput)
-				}
+			if found != want {
+				t.Errorf("OpenSSH found %q, want %q (output: %q)", found, want, openSSHOutput)
 			}
 		})
 	}

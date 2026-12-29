@@ -175,9 +175,13 @@ certificates the CA signed rather than the key itself:
 The certificate must be valid at verification time and list at least one
 principal. With `-p`, the requested identity must match the entry's principal
 patterns and be listed in the certificate exactly. Certificate principals are
-not patterns. Without `-p`, at least one certificate principal must match the
-entry's patterns, and those principals are reported. The CA key must be a
-plain key, not a certificate.
+not patterns. The CA must be a plain key.
+
+Without `-p`, `ssh-sign` lists matching principals in certificate order. It
+checks each name against the entire pattern list, including exclusions.
+Like OpenSSH 10.7, it skips empty names and names containing commas or ASCII
+control characters. At least one name must remain for the entry to match.
+These limits on listing names do not apply to a name requested with `-p`.
 
 Supported CA keys include `ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`
 and the hybrid key types `ssh-mldsa44-ed25519` and `ssh-mldsa87-p384`.
@@ -237,10 +241,6 @@ bug.
   repeated option. `ssh-keygen` applies the option.
 - **cert-authority with a certificate key**: Line skipped by `ssh-sign`.
   `ssh-keygen` uses the certificate's plain key as the CA.
-- **Exclusions without -p**: Honored by `ssh-sign` for `cert-authority`
-  entries. With `!alice,*`, `alice` is never reported as a matching
-  certificate principal. `ssh-keygen -Y find-principals` ignores `!`
-  exclusions for CA entries.
 
 NUL bytes and stray carriage returns can change how fields are read. Other
 non-printable characters can hide or distort an entry. `ssh-sign` skips these
@@ -254,6 +254,8 @@ A line may be up to 4 MiB. A longer line stops verification.
 A principal or namespace pattern may be up to 1,022 bytes long, excluding
 the initial `!` for negation. If any pattern is longer, the entire list
 matches nothing, even when an earlier pattern matched.
+
+A certificate may list up to 256 principals of up to 65,536 bytes each.
 
 Errors are recorded for the first 64 skipped lines. Use `ssh-sign verify -v` to
 see them, or `ssh-sign verify -vv` to also see the total number skipped.

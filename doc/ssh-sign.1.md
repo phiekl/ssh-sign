@@ -330,7 +330,8 @@ root. Group and other write permissions are rejected.
   commas.
 - **principals**: With **verify** in JSON, the matching certificate
   principals as a list when a **cert-authority** entry matched without
-  **-p**. A certificate principal may itself contain a comma.
+  **-p**. Both fields list names in certificate order and omit empty names
+  and those containing commas or ASCII control characters.
 - **namespace**: With **verify**, the namespace in the signature. Use
   **inspect** to see the namespace when using **check**.
 - **entry**: With **verify**, the matched allowed signers entry, shown as

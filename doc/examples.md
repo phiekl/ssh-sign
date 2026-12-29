@@ -286,7 +286,8 @@ ssh-sign verify -a ca_signers -p alice@example.com -n file -f data -s data.sig
 ```
 
 Without `-p`, the certificate principals that match the entry are reported.
-JSON lists them separately, as a certificate principal may contain a comma.
+JSON lists them in certificate order. Empty names and names with commas or
+ASCII control characters are omitted.
 
 ```sh
 ssh-sign verify -j -a ca_signers -n file -f data -s cert.sig

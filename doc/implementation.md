@@ -97,8 +97,13 @@ include uppercase option names, stray carriage returns and NUL bytes.
 characters through both tools and checks that `ssh-keygen` accepts each line.
 `TestCertAuthorityMatchesOpenSSH` does the same for `cert-authority` entries
 and compares the principals reported without `-p` with
-`ssh-keygen -Y find-principals`. Invalid UTF-8 and entries outside these sets
-are not compared.
+`ssh-keygen -Y find-principals`. OpenSSH 10.7 checks each certificate
+principal against the whole pattern list. Older versions list matches in
+pattern order, can repeat names and ignore exclusions. The tests check
+both sets of results, including the first identity Git reports.
+`TestFindPrincipalsNonASCIIControlMatchesOpenSSH` checks that both tools
+print a certificate principal with a control character outside ASCII.
+Invalid UTF-8 and entries outside these sets are not compared.
 
 `TestRevokedKeysMatchOpenSSH` compares text lists and KRLs with
 `ssh-keygen -Y verify -r` in the same way, for a plain signer key and for

@@ -974,6 +974,9 @@ func TestParsePublicKeyRejectsCertificatesOpenSSHCannotParse(t *testing.T) {
 		wantErr    string
 	}{
 		{name: "256 principals", principals: principals(256)},
+		{name: "65536 bytes", principals: []string{strings.Repeat("å", 32768)}},
+		{name: "65537 bytes", principals: []string{"alice", strings.Repeat("å", 32768) + "b"},
+			wantErr: "certificate principal exceeds 65536 bytes"},
 		{name: "257 principals", principals: principals(257),
 			wantErr: "certificate has more than 256 principals"},
 		{name: "NUL in the key ID", keyID: "revoked\x00x",

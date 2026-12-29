@@ -43,7 +43,7 @@ type VerifyResult struct {
 	Namespace      string `json:"namespace"`
 	Principal      string `json:"principal"`
 	// Principals lists the certificate principals a cert-authority entry
-	// matched without -p, as one of them may contain a comma.
+	// matched without -p, in certificate order.
 	Principals   []string `json:"principals,omitempty"`
 	Verification string   `json:"verification"`
 	// Entry is the matched allowed signers entry, if any.

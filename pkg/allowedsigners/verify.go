@@ -208,13 +208,10 @@ func (e *Entry) authorizePrincipal(cert *ssh.Certificate, principal string) erro
 	return nil
 }
 
-// CertificatePrincipals returns the matching certificate principals in the
-// order of the CA entry's patterns. It returns nil unless the certificate
-// names the entry's key as its CA. Validate the certificate with
-// [sshsig.CertificateValidAt] before relying on these principals.
-//
-// ssh-keygen stops at an empty pattern here and ignores exclusions; honour
-// both, so the result is a subset of what ssh-keygen -Y find-principals finds.
+// CertificatePrincipals returns matching principals in certificate order.
+// It returns nil unless the certificate names the entry's key as its CA.
+// Validate the certificate with [sshsig.CertificateValidAt] before relying
+// on these principals.
 func (e *Entry) CertificatePrincipals(pk ssh.PublicKey) []string {
 	if !e.Options.CertAuthority {
 		return nil
@@ -228,28 +225,24 @@ func (e *Entry) CertificatePrincipals(pk ssh.PublicKey) []string {
 
 func (e *Entry) matchingPrincipals(cert *ssh.Certificate) []string {
 	patterns := strings.Split(e.Principal, ",")
-	remaining := sshsig.CertificatePrincipals(cert)
 	var principals []string
-	// Git uses the first verified principal. Follow ssh-keygen's pattern
-	// order, retaining certificate order within each pattern.
-	for _, pattern := range patterns {
-		if pattern == "" {
-			break
-		}
-		if strings.HasPrefix(pattern, "!") {
-			continue
-		}
-		for i, p := range remaining {
-			if p == "" || !wildcardMatch(pattern, p) {
-				continue
-			}
-			// Only consider each principal once, applying exclusions
-			// from anywhere in the list.
-			remaining[i] = ""
-			if patternsMatch(patterns, p) {
-				principals = append(principals, p)
-			}
+	// Git uses the first verified principal. OpenSSH 10.7 checks each
+	// certificate name against the entire pattern list in turn.
+	for _, p := range sshsig.CertificatePrincipals(cert) {
+		if listedPrincipal(p) && patternsMatch(patterns, p) {
+			principals = append(principals, p)
 		}
 	}
 	return principals
+}
+
+// listedPrincipal excludes names that could split into several identities
+// in a comma-separated list or in the line output of find-principals.
+func listedPrincipal(name string) bool {
+	for i := 0; i < len(name); i++ {
+		if name[i] == ',' || name[i] < ' ' || name[i] == 0x7f {
+			return false
+		}
+	}
+	return name != ""
 }

@@ -90,3 +90,13 @@ func TestFindPrincipalsOmitsControlCharacters(t *testing.T) {
 		t.Errorf("FindPrincipals() = %q, %v, want only bob", got, err)
 	}
 }
+
+// Only ASCII control characters make a certificate principal unusable, so an
+// entry chosen for another name must still report it.
+func TestFindPrincipalsKeepsTheNameThatMatchedTheEntry(t *testing.T) {
+	s := signWithPrincipals(t, 0, ssh.CertTimeInfinity, "alice\u0085smith", "bob")
+	got, err := findPrincipals(s.armored, "charlie,,a* cert-authority "+s.caLine+"\nbob cert-authority "+s.caLine)
+	if err != nil || !slices.Equal(got, []string{"alice\u0085smith"}) {
+		t.Errorf("FindPrincipals() = %q, %v, want the first certificate principal", got, err)
+	}
+}

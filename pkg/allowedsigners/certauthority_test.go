@@ -314,9 +314,9 @@ func TestCertificatePrincipals(t *testing.T) {
 	if got := f.Entries[1].CertificatePrincipals(cert); got != nil {
 		t.Errorf("CertificatePrincipals() = %q, want nil for a plain entry", got)
 	}
-	want := []string{"bob@example.com", "alice@example.com"}
+	want := []string{"alice@example.com", "bob@example.com"}
 	if got := f.Entries[2].CertificatePrincipals(cert); !slices.Equal(got, want) {
-		t.Errorf("CertificatePrincipals() = %q, want %q in pattern order", got, want)
+		t.Errorf("CertificatePrincipals() = %q, want %q in certificate order", got, want)
 	}
 }
 
@@ -379,18 +379,35 @@ func TestMatchEntryEncodesCertificateOnceForDirectEntries(t *testing.T) {
 	}
 }
 
-// ssh-keygen -Y find-principals stops at the first empty pattern.
-func TestCertificatePrincipalsStopAtAnEmptyPattern(t *testing.T) {
+func TestCertificatePrincipalsMatchAfterAnEmptyPattern(t *testing.T) {
 	ca := newSigner(t)
 	cert := issue(t, ca, "alice@example.com", "bob@example.com")
 	f := parseLines(t, "bob@example.com,,alice@example.com cert-authority "+keyLine(ca.PublicKey()))
 
-	if got := f.Entries[0].CertificatePrincipals(cert); !slices.Equal(got, []string{"bob@example.com"}) {
-		t.Errorf("CertificatePrincipals() = %q, want [bob@example.com]", got)
+	if got := f.Entries[0].CertificatePrincipals(cert); !slices.Equal(got, cert.ValidPrincipals) {
+		t.Errorf("CertificatePrincipals() = %q, want %q", got, cert.ValidPrincipals)
 	}
 	f = parseLines(t, ",alice@example.com cert-authority "+keyLine(ca.PublicKey()))
-	if entry, err := f.MatchEntry(cert, "", "git", at(t, "2026-06-01")); entry != nil {
-		t.Errorf("MatchEntry() = %v, %v, want no entry", entry, err)
+	if entry, err := f.MatchEntry(cert, "", "git", at(t, "2026-06-01")); entry == nil || err != nil {
+		t.Errorf("MatchEntry() = %v, %v, want a match", entry, err)
+	}
+}
+
+func TestCertificatePrincipalsOmitUnlistableNames(t *testing.T) {
+	ca := newSigner(t)
+	cert := issue(t, ca, "Smith, Alice", "bob\ncarol", "dave\x7f", "", "eve")
+	f := parseLines(t, "* cert-authority "+keyLine(ca.PublicKey()))
+	if got := f.Entries[0].CertificatePrincipals(cert); !slices.Equal(got, []string{"eve"}) {
+		t.Errorf("CertificatePrincipals() = %q, want [eve]", got)
+	}
+	now := at(t, "2026-06-01")
+	if entry, err := f.MatchEntry(cert, "Smith, Alice", "git", now); entry == nil || err != nil {
+		t.Errorf("MatchEntry() = %v, %v, want an explicit match", entry, err)
+	}
+	f = parseLines(t, "Smith* cert-authority "+keyLine(ca.PublicKey()),
+		"eve cert-authority "+keyLine(ca.PublicKey()))
+	if entry, err := f.MatchEntry(cert, "", "git", now); entry != &f.Entries[1] || err != nil {
+		t.Errorf("MatchEntry() = %v, %v, want the second entry", entry, err)
 	}
 }
 

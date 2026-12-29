@@ -291,9 +291,8 @@ func TestVerifyReportsCertificatePrincipalsForACertAuthority(t *testing.T) {
 	}
 }
 
-// A principal may contain the comma that separates them in principal.
 func TestVerifyListsCertificatePrincipalsInJSON(t *testing.T) {
-	signed := signWithPrincipals(t, 0, uint64(ssh.CertTimeInfinity), "bob@x,admin@x", "carol@x")
+	signed := signWithPrincipals(t, 0, uint64(ssh.CertTimeInfinity), "bob@x,admin@x", "carol@x", "alice@x")
 	res, errs := Verify(&VerifyOpts{
 		AllowedSignersFiles: []NamedBytes{{Data: []byte("* cert-authority " + signed.caLine + "\n")}},
 		Namespace:           "git",
@@ -303,14 +302,14 @@ func TestVerifyListsCertificatePrincipalsInJSON(t *testing.T) {
 	if res == nil {
 		t.Fatalf("Verify() errors = %v", errs)
 	}
-	if want := []string{"bob@x,admin@x", "carol@x"}; !slices.Equal(res.Principals, want) {
+	if want := []string{"carol@x", "alice@x"}; !slices.Equal(res.Principals, want) {
 		t.Errorf("Principals = %q, want %q", res.Principals, want)
 	}
-	if res.Principal != "bob@x,admin@x,carol@x" {
+	if res.Principal != "carol@x,alice@x" {
 		t.Errorf("Principal = %q, want the joined principals", res.Principal)
 	}
 	out, err := json.Marshal(res)
-	if err != nil || !strings.Contains(string(out), `"principals":["bob@x,admin@x","carol@x"]`) {
+	if err != nil || !strings.Contains(string(out), `"principals":["carol@x","alice@x"]`) {
 		t.Errorf("json.Marshal() = %s, %v, want the principals listed", out, err)
 	}
 
