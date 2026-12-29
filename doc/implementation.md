@@ -15,10 +15,24 @@ signers behavior.
 By default, `ssh-keygen -Y verify` and `ssh-sign` accept valid FIDO signatures
 with the user presence flag clear. `pkg/sshsig` verifies these signatures
 because `golang.org/x/crypto/ssh` requires user presence when verifying
-directly through `ssh.PublicKey.Verify`. The allowed signers matcher checks
-the flags for each entry before choosing one. Key lookup for
-`find-principals` checks the certificate's critical options but has no
-verified signature flags to evaluate.
+directly through `ssh.PublicKey.Verify`.
+
+Go callers should use `allowedsigners.File.MatchSignature` in place of
+`MatchEntry`, `MatchEntryIgnoringNamespace` and
+`MatchEntryRestrictingNamespace`. The corresponding modes are
+`NamespaceChecked`, `NamespaceIgnored` and `NamespacePreferred`.
+All three check the FIDO flags before choosing an entry. Callers must also
+verify the signature against the data with `sshsig.Verify` and check the
+signing key with `sshsig.CertificateValidAt`, as `ssh-sign verify` does.
+`MatchSignature` checks a certificate's CA signature and validity period only
+for `cert-authority` entries. An entry that lists the certificate itself still
+matches after the certificate has expired.
+
+`File.LookupPrincipals` lists candidate names or patterns for
+`find-principals`. It checks the certificate's critical options but cannot
+authorize a signature from a key alone. `TestMatchSignatureRequiresFIDOFlags`
+checks that lookup still lists the principal when all three namespace modes
+reject a signature with missing flags.
 
 `TestSecurityKeyRequirements` uses signatures from a FIDO authenticator to
 check user presence and verification requirements, including those from
@@ -67,7 +81,7 @@ would fail. `TestAgentOffersAnUnsignedCertificate` checks both agent lookups.
 An `*agent.Key` names its type in `Format` and in its encoding. A caller's own
 key type can also return another `Type` than its encoding names. A key where the
 two differ also counts as a key without an encoding. `SignatureCreate` and
-`SignatureVerify` refuse it, and `MatchEntry` finds no entry for it.
+`SignatureVerify` refuse it, and `MatchSignature` finds no entry for it.
 `CheckKeyType` reads only `Type`. The key types of `x/crypto` always name their
 type. The check skips them, as encoding every listed key once more would slow
 down lookups in long lists. `TestKeysMustNameTheirType` checks plain keys,

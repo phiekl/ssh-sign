@@ -97,14 +97,14 @@ func TestParseRestrictsAnEmptyNamespacesValue(t *testing.T) {
 	}
 
 	for ns, want := range map[string]bool{"file": false, "": true} {
-		entry, err := f.MatchEntry(
-			f.Entries[0].PublicKey, "alice@example.com", ns, time.Now(),
+		entry, _, err := f.MatchSignature(
+			testSignature(f.Entries[0].PublicKey, ns), "alice@example.com", time.Now(), NamespaceChecked,
 		)
 		if want && err != nil {
-			t.Errorf("MatchEntry(%q) error = %v, want nil", ns, err)
+			t.Errorf("MatchSignature(%q) error = %v, want nil", ns, err)
 		}
 		if (entry != nil) != want {
-			t.Errorf("MatchEntry(%q) matched = %v, want %v", ns, entry != nil, want)
+			t.Errorf("MatchSignature(%q) matched = %v, want %v", ns, entry != nil, want)
 		}
 	}
 }
@@ -123,14 +123,14 @@ func TestParseAcceptsEmptyPatterns(t *testing.T) {
 			if len(f.Entries) != 1 {
 				t.Fatalf("len(Entries) = %d, want 1", len(f.Entries))
 			}
-			entry, err := f.MatchEntry(
-				f.Entries[0].PublicKey, "alice@example.com", "git", time.Now(),
+			entry, _, err := f.MatchSignature(
+				testSignature(f.Entries[0].PublicKey, "git"), "alice@example.com", time.Now(), NamespaceChecked,
 			)
 			if err != nil {
-				t.Fatalf("MatchEntry() error = %v", err)
+				t.Fatalf("MatchSignature() error = %v", err)
 			}
 			if entry == nil {
-				t.Error("MatchEntry() did not match past an empty pattern")
+				t.Error("MatchSignature() did not match past an empty pattern")
 			}
 		})
 	}
@@ -143,12 +143,14 @@ func TestParseAndMatchPrincipalPatternList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse() error = %v", err)
 	}
-	entry, err := file.MatchEntry(file.Entries[0].PublicKey, "bob@example.com", "file", time.Now())
+	entry, _, err := file.MatchSignature(
+		testSignature(file.Entries[0].PublicKey, "file"), "bob@example.com", time.Now(), NamespaceChecked,
+	)
 	if err != nil {
-		t.Fatalf("MatchEntry() error = %v", err)
+		t.Fatalf("MatchSignature() error = %v", err)
 	}
 	if entry == nil {
-		t.Fatal("MatchEntry() did not match a principal in the pattern-list")
+		t.Fatal("MatchSignature() did not match a principal in the pattern-list")
 	}
 }
 
@@ -160,20 +162,24 @@ func TestParseAndMatchNamespacePatternList(t *testing.T) {
 		t.Fatalf("Parse() error = %v", err)
 	}
 	publicKey := file.Entries[0].PublicKey
-	entry, err := file.MatchEntry(publicKey, "alice@example.com", "file-release", time.Now())
+	entry, _, err := file.MatchSignature(
+		testSignature(publicKey, "file-release"), "alice@example.com", time.Now(), NamespaceChecked,
+	)
 	if err != nil {
-		t.Fatalf("MatchEntry() error = %v", err)
+		t.Fatalf("MatchSignature() error = %v", err)
 	}
 	if entry == nil {
-		t.Fatal("MatchEntry() did not match a namespace pattern")
+		t.Fatal("MatchSignature() did not match a namespace pattern")
 	}
 
-	entry, err = file.MatchEntry(publicKey, "alice@example.com", "file-secret", time.Now())
+	entry, _, err = file.MatchSignature(
+		testSignature(publicKey, "file-secret"), "alice@example.com", time.Now(), NamespaceChecked,
+	)
 	if err == nil {
-		t.Fatal("MatchEntry() unexpectedly accepted a negated namespace")
+		t.Fatal("MatchSignature() unexpectedly accepted a negated namespace")
 	}
 	if entry != nil {
-		t.Fatal("MatchEntry() returned an entry for a negated namespace")
+		t.Fatal("MatchSignature() returned an entry for a negated namespace")
 	}
 }
 
@@ -187,20 +193,24 @@ func TestParseAndMatchNamespaceNegationWithLiteralStar(t *testing.T) {
 	}
 	publicKey := file.Entries[0].PublicKey
 
-	entry, err := file.MatchEntry(publicKey, "alice@example.com", "*xblocked", time.Now())
+	entry, _, err := file.MatchSignature(
+		testSignature(publicKey, "*xblocked"), "alice@example.com", time.Now(), NamespaceChecked,
+	)
 	if err == nil {
-		t.Fatal("MatchEntry() unexpectedly accepted a namespace escaping a negation")
+		t.Fatal("MatchSignature() unexpectedly accepted a namespace escaping a negation")
 	}
 	if entry != nil {
-		t.Fatal("MatchEntry() returned an entry for an excluded namespace")
+		t.Fatal("MatchSignature() returned an entry for an excluded namespace")
 	}
 
-	entry, err = file.MatchEntry(publicKey, "alice@example.com", "*xweird", time.Now())
+	entry, _, err = file.MatchSignature(
+		testSignature(publicKey, "*xweird"), "alice@example.com", time.Now(), NamespaceChecked,
+	)
 	if err != nil {
-		t.Fatalf("MatchEntry() error = %v", err)
+		t.Fatalf("MatchSignature() error = %v", err)
 	}
 	if entry == nil {
-		t.Fatal("MatchEntry() did not match a namespace holding a literal '*'")
+		t.Fatal("MatchSignature() did not match a namespace holding a literal '*'")
 	}
 }
 

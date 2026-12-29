@@ -109,14 +109,14 @@ func TestParseUnquotesPrincipals(t *testing.T) {
 			if got := f.Entries[0].Principal; got != tt.want {
 				t.Errorf("Principal = %q, want %q", got, tt.want)
 			}
-			entry, err := f.MatchEntry(
-				f.Entries[0].PublicKey, "alice@example.com", "git", time.Now(),
+			entry, _, err := f.MatchSignature(
+				testSignature(f.Entries[0].PublicKey, "git"), "alice@example.com", time.Now(), NamespaceChecked,
 			)
 			if err != nil {
-				t.Fatalf("MatchEntry() error = %v", err)
+				t.Fatalf("MatchSignature() error = %v", err)
 			}
 			if entry == nil {
-				t.Error("MatchEntry() did not match the quoted principal")
+				t.Error("MatchSignature() did not match the quoted principal")
 			}
 		})
 	}
@@ -132,12 +132,14 @@ func TestParseAppliesAQuotedExclusion(t *testing.T) {
 		"alice@example.com": false,
 		"bob@example.com":   true,
 	} {
-		entry, err := f.MatchEntry(f.Entries[0].PublicKey, principal, "git", time.Now())
+		entry, _, err := f.MatchSignature(
+			testSignature(f.Entries[0].PublicKey, "git"), principal, time.Now(), NamespaceChecked,
+		)
 		if err != nil {
-			t.Fatalf("MatchEntry(%q) error = %v", principal, err)
+			t.Fatalf("MatchSignature(%q) error = %v", principal, err)
 		}
 		if got := entry != nil; got != want {
-			t.Errorf("MatchEntry(%q) matched = %v, want %v", principal, got, want)
+			t.Errorf("MatchSignature(%q) matched = %v, want %v", principal, got, want)
 		}
 	}
 }
@@ -178,14 +180,14 @@ func TestParseKeepsUnicodeWhitespaceInIdentities(t *testing.T) {
 			if got := f.Entries[0].Principal; got != field {
 				t.Errorf("Principal = %q, want %q", got, field)
 			}
-			entry, err := f.MatchEntry(
-				f.Entries[0].PublicKey, "alice@example.com", "git", time.Now(),
+			entry, _, err := f.MatchSignature(
+				testSignature(f.Entries[0].PublicKey, "git"), "alice@example.com", time.Now(), NamespaceChecked,
 			)
 			if err != nil {
-				t.Fatalf("MatchEntry() error = %v", err)
+				t.Fatalf("MatchSignature() error = %v", err)
 			}
 			if entry != nil {
-				t.Error("MatchEntry() matched the trimmed identity")
+				t.Error("MatchSignature() matched the trimmed identity")
 			}
 		})
 	}
@@ -283,9 +285,11 @@ func TestParsePreservesGraphicUnicode(t *testing.T) {
 			if ent.Principal != value || len(ent.Options.Namespaces) != 1 || ent.Options.Namespaces[0] != value {
 				t.Fatalf("Unicode changed: %+v", ent)
 			}
-			matched, err := f.MatchEntry(ent.PublicKey, value, value, time.Now())
+			matched, _, err := f.MatchSignature(
+				testSignature(ent.PublicKey, value), value, time.Now(), NamespaceChecked,
+			)
 			if err != nil || matched == nil {
-				t.Fatalf("MatchEntry() = %v, %v", matched, err)
+				t.Fatalf("MatchSignature() = %v, %v", matched, err)
 			}
 		})
 	}
@@ -327,19 +331,19 @@ func TestParseSkipsASplicedQuotedField(t *testing.T) {
 }
 
 // A spliced principal field must not grant access.
-func TestMatchEntryIgnoresASplicedPrincipal(t *testing.T) {
+func TestMatchSignatureIgnoresASplicedPrincipal(t *testing.T) {
 	f, err := Parse(strings.NewReader(`"alice,bob","carol" ` + testKey + "\n"))
 	if err != nil {
 		t.Fatalf("Parse() error = %v, want nil", err)
 	}
 	key := parseLines(t, "someone@example.com "+testKey).Entries[0].PublicKey
 
-	entry, err := f.MatchEntry(key, "alice", "git", time.Now())
+	entry, _, err := f.MatchSignature(testSignature(key, "git"), "alice", time.Now(), NamespaceChecked)
 	if err != nil {
-		t.Fatalf("MatchEntry() error = %v", err)
+		t.Fatalf("MatchSignature() error = %v", err)
 	}
 	if entry != nil {
-		t.Errorf("MatchEntry() = %+v, want no entry for a spliced principal", entry)
+		t.Errorf("MatchSignature() = %+v, want no entry for a spliced principal", entry)
 	}
 }
 
@@ -544,12 +548,14 @@ func TestParseAcceptsAFileWithoutEntries(t *testing.T) {
 			}
 
 			key := parseLines(t, "alice@example.com "+testKey).Entries[0].PublicKey
-			entry, err := f.MatchEntry(key, "alice@example.com", "git", time.Now())
+			entry, _, err := f.MatchSignature(
+				testSignature(key, "git"), "alice@example.com", time.Now(), NamespaceChecked,
+			)
 			if err != nil {
-				t.Errorf("MatchEntry() error = %v, want nil", err)
+				t.Errorf("MatchSignature() error = %v, want nil", err)
 			}
 			if entry != nil {
-				t.Errorf("MatchEntry() = %v, want no entry", entry)
+				t.Errorf("MatchSignature() = %v, want no entry", entry)
 			}
 		})
 	}

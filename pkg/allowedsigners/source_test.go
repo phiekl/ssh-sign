@@ -52,10 +52,12 @@ func TestAppendKeepsOrderAndSources(t *testing.T) {
 	if len(f.Entries) != 2 || f.Entries[1].Source != "b.conf" || f.Entries[1].Line != 1 {
 		t.Fatalf("Entries = %+v, want b.conf line 1 appended", f.Entries)
 	}
-	_, err := f.MatchEntry(f.Entries[0].PublicKey, "", "git", at(t, "2026-01-01"))
+	_, _, err := f.MatchSignature(
+		testSignature(f.Entries[0].PublicKey, "git"), "", at(t, "2026-01-01"), NamespaceChecked,
+	)
 	want := `file="a.conf" line=1: namespace mismatch, file="b.conf" line=1: expired`
 	if err == nil || err.Error() != want {
-		t.Errorf("MatchEntry() error = %v, want %q", err, want)
+		t.Errorf("MatchSignature() error = %v, want %q", err, want)
 	}
 }
 

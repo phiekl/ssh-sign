@@ -5,9 +5,14 @@
 package allowedsigners
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
+	"pxy.se/go/ssh-sign/internal/sshtest"
+	"pxy.se/go/ssh-sign/pkg/sshsig"
 )
 
 // otherKey is a valid ssh-ed25519 key that differs from testKey.
@@ -23,86 +28,129 @@ func at(t *testing.T, date string) time.Time {
 	return parsed
 }
 
-func TestMatchEntryWithoutConstraints(t *testing.T) {
+// testSignature supplies the fields MatchSignature checks for non-FIDO keys.
+func testSignature(key ssh.PublicKey, ns string) *sshsig.Signature {
+	return &sshsig.Signature{PublicKey: key, Namespace: ns, Signature: &ssh.Signature{}}
+}
+
+func TestMatchSignatureWithoutConstraints(t *testing.T) {
 	f := parseLines(t, "alice@example.com "+testKey)
 	key := f.Entries[0].PublicKey
 
 	t.Run("no principal requested", func(t *testing.T) {
-		entry, err := f.MatchEntry(key, "", "git", time.Now())
+		entry, _, err := f.MatchSignature(testSignature(key, "git"), "", time.Now(), NamespaceChecked)
 		if err != nil || entry == nil {
-			t.Fatalf("MatchEntry() = %v, %v, want an entry", entry, err)
+			t.Fatalf("MatchSignature() = %v, %v, want an entry", entry, err)
 		}
 	})
 
 	t.Run("matching principal", func(t *testing.T) {
-		entry, err := f.MatchEntry(key, "alice@example.com", "git", time.Now())
+		entry, _, err := f.MatchSignature(
+			testSignature(key, "git"), "alice@example.com", time.Now(), NamespaceChecked,
+		)
 		if err != nil || entry == nil {
-			t.Fatalf("MatchEntry() = %v, %v, want an entry", entry, err)
+			t.Fatalf("MatchSignature() = %v, %v, want an entry", entry, err)
 		}
 	})
 
 	t.Run("other principal is not an error", func(t *testing.T) {
-		entry, err := f.MatchEntry(key, "bob@example.com", "git", time.Now())
+		entry, _, err := f.MatchSignature(
+			testSignature(key, "git"), "bob@example.com", time.Now(), NamespaceChecked,
+		)
 		if err != nil {
-			t.Fatalf("MatchEntry() error = %v, want nil", err)
+			t.Fatalf("MatchSignature() error = %v, want nil", err)
 		}
 		if entry != nil {
-			t.Error("MatchEntry() matched a principal that is not listed")
+			t.Error("MatchSignature() matched a principal that is not listed")
 		}
 	})
 }
 
-func TestMatchEntryRejectsAnUnlistedKey(t *testing.T) {
+func TestMatchSignatureRejectsAnUnlistedKey(t *testing.T) {
 	f := parseLines(t, "alice@example.com "+testKey)
 	other := parseLines(t, "alice@example.com "+otherKey)
 
-	entry, err := f.MatchEntry(other.Entries[0].PublicKey, "alice@example.com", "git", time.Now())
+	entry, _, err := f.MatchSignature(
+		testSignature(other.Entries[0].PublicKey, "git"), "alice@example.com", time.Now(), NamespaceChecked,
+	)
 	if err != nil {
-		t.Fatalf("MatchEntry() error = %v, want nil", err)
+		t.Fatalf("MatchSignature() error = %v, want nil", err)
 	}
 	if entry != nil {
-		t.Error("MatchEntry() matched an entry holding a different key")
+		t.Error("MatchSignature() matched an entry holding a different key")
 	}
 }
 
-func TestMatchEntryNamespaceConstraint(t *testing.T) {
+func TestMatchSignatureNamespaceConstraint(t *testing.T) {
 	f := parseLines(t, `alice@example.com namespaces="git,email" `+testKey)
 	key := f.Entries[0].PublicKey
 
-	if entry, err := f.MatchEntry(key, "", "email", time.Now()); err != nil || entry == nil {
-		t.Fatalf("MatchEntry() = %v, %v, want an entry for an allowed namespace", entry, err)
+	if entry, _, err := f.MatchSignature(
+		testSignature(key, "email"), "", time.Now(), NamespaceChecked,
+	); err != nil || entry == nil {
+		t.Fatalf("MatchSignature() = %v, %v, want an entry for an allowed namespace", entry, err)
 	}
 
-	entry, err := f.MatchEntry(key, "", "file", time.Now())
+	entry, _, err := f.MatchSignature(testSignature(key, "file"), "", time.Now(), NamespaceChecked)
 	if entry != nil {
-		t.Error("MatchEntry() matched a namespace outside the constraint")
+		t.Error("MatchSignature() matched a namespace outside the constraint")
 	}
 	if err == nil || !strings.Contains(err.Error(), "namespace mismatch") {
-		t.Errorf("MatchEntry() error = %v, want a namespace mismatch", err)
+		t.Errorf("MatchSignature() error = %v, want a namespace mismatch", err)
 	}
 }
 
-func TestMatchEntryIgnoringNamespace(t *testing.T) {
+func TestLookupPrincipals(t *testing.T) {
 	f := parseLines(t,
 		`alice@example.com namespaces="email",valid-before="20260201Z" `+testKey,
 	)
 	key := f.Entries[0].PublicKey
 
-	entry, err := f.MatchEntryIgnoringNamespace(key, "", at(t, "2026-01-15"))
-	if err != nil || entry == nil {
-		t.Fatalf("MatchEntryIgnoringNamespace() = %v, %v, want an entry", entry, err)
+	names, err := f.LookupPrincipals(key, at(t, "2026-01-15"))
+	if err != nil || !slices.Equal(names, []string{"alice@example.com"}) {
+		t.Fatalf("LookupPrincipals() = %q, %v, want alice@example.com", names, err)
 	}
 
-	entry, err = f.MatchEntryIgnoringNamespace(key, "", at(t, "2026-02-02"))
-	if entry != nil {
-		t.Error("MatchEntryIgnoringNamespace() ignored the validity window")
-	}
-	if err == nil || !strings.Contains(err.Error(), "expired") {
-		t.Errorf("MatchEntryIgnoringNamespace() error = %v, want an expiry error", err)
+	names, err = f.LookupPrincipals(key, at(t, "2026-02-02"))
+	if names != nil || err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Errorf("LookupPrincipals() = %q, %v, want an expiry error", names, err)
 	}
 }
 
-func TestMatchEntryValidityWindow(t *testing.T) {
+func TestMatchSignatureRequiresFIDOFlags(t *testing.T) {
+	for _, tt := range []struct {
+		name, armored, wantErr string
+	}{
+		{"no touch", sshtest.SKNoTouch, "user presence required"},
+		{"touch only", sshtest.SKTouched, "user verification required"},
+		{"both flags", sshtest.SKVerified, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sig, err := sshsig.SignatureRead(strings.NewReader(tt.armored))
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := parseLines(t, "alice touch-required,verify-required "+keyLine(sig.PublicKey))
+			now := time.Now()
+			names, err := f.LookupPrincipals(sig.PublicKey, now)
+			if err != nil || !slices.Equal(names, []string{"alice"}) {
+				t.Fatalf("LookupPrincipals() = %q, %v, want alice", names, err)
+			}
+			for _, mode := range []NamespaceMode{NamespaceChecked, NamespaceIgnored, NamespacePreferred} {
+				entry, _, err := f.MatchSignature(sig, "alice", now, mode)
+				if tt.wantErr == "" {
+					if err != nil || entry == nil {
+						t.Errorf("mode %d matched %v, %v, want an entry", mode, entry, err)
+					}
+				} else if entry != nil || err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("mode %d matched %v, %v, want %q", mode, entry, err, tt.wantErr)
+				}
+			}
+		})
+	}
+}
+
+func TestMatchSignatureValidityWindow(t *testing.T) {
 	f := parseLines(t,
 		`alice@example.com valid-after="20260101Z",valid-before="20260201Z" `+testKey,
 	)
@@ -123,44 +171,47 @@ func TestMatchEntryValidityWindow(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			entry, err := f.MatchEntry(key, "", "git", at(t, tt.when))
+			entry, _, err := f.MatchSignature(
+				testSignature(key, "git"), "", at(t, tt.when), NamespaceChecked,
+			)
 			if tt.wantErr == "" {
 				if err != nil || entry == nil {
-					t.Fatalf("MatchEntry() = %v, %v, want an entry", entry, err)
+					t.Fatalf("MatchSignature() = %v, %v, want an entry", entry, err)
 				}
 				return
 			}
 			if entry != nil {
-				t.Error("MatchEntry() matched outside the validity window")
+				t.Error("MatchSignature() matched outside the validity window")
 			}
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-				t.Errorf("MatchEntry() error = %v, want %q", err, tt.wantErr)
+				t.Errorf("MatchSignature() error = %v, want %q", err, tt.wantErr)
 			}
 		})
 	}
 }
 
-// TestMatchEntryPrefersALaterUsableEntry covers a key listed twice, where only
-// the second listing permits the namespace in question.
-func TestMatchEntryPrefersALaterUsableEntry(t *testing.T) {
+// Only the second entry for the key permits the requested namespace.
+func TestMatchSignaturePrefersALaterUsableEntry(t *testing.T) {
 	f := parseLines(t,
 		`alice@example.com namespaces="email" `+testKey,
 		`alice@example.com namespaces="git" `+testKey,
 	)
 
-	entry, err := f.MatchEntry(f.Entries[0].PublicKey, "", "git", time.Now())
+	entry, _, err := f.MatchSignature(
+		testSignature(f.Entries[0].PublicKey, "git"), "", time.Now(), NamespaceChecked,
+	)
 	if err != nil {
-		t.Fatalf("MatchEntry() error = %v, want nil", err)
+		t.Fatalf("MatchSignature() error = %v, want nil", err)
 	}
 	if entry == nil {
-		t.Fatal("MatchEntry() did not match, want the second entry")
+		t.Fatal("MatchSignature() did not match, want the second entry")
 	}
 	if entry.Line != 2 {
 		t.Errorf("matched line %d, want 2", entry.Line)
 	}
 }
 
-func TestMatchEntryRestrictingNamespace(t *testing.T) {
+func TestMatchSignatureNamespacePreferred(t *testing.T) {
 	restrictedFirst := parseLines(t,
 		`alice@example.com namespaces="git" `+testKey,
 		"alice@example.com "+testKey,
@@ -182,11 +233,11 @@ func TestMatchEntryRestrictingNamespace(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			key := tt.file.Entries[0].PublicKey
-			ent, restricted, err := tt.file.MatchEntryRestrictingNamespace(
-				key, "", tt.ns, time.Now(),
+			ent, restricted, err := tt.file.MatchSignature(
+				testSignature(key, tt.ns), "", time.Now(), NamespacePreferred,
 			)
 			if err != nil || ent == nil {
-				t.Fatalf("MatchEntryRestrictingNamespace() = %v, %v, want an entry", ent, err)
+				t.Fatalf("MatchSignature() = %v, %v, want an entry", ent, err)
 			}
 			if ent.Line != tt.wantLine {
 				t.Errorf("matched line %d, want %d", ent.Line, tt.wantLine)
@@ -198,37 +249,40 @@ func TestMatchEntryRestrictingNamespace(t *testing.T) {
 	}
 }
 
-func TestMatchEntryRestrictingNamespaceKeepsTimeConstraints(t *testing.T) {
+func TestMatchSignatureNamespacePreferredKeepsTimeConstraints(t *testing.T) {
 	f := parseLines(t, `alice@example.com valid-before="20260201Z" `+testKey)
 	key := f.Entries[0].PublicKey
 
-	ent, restricted, err := f.MatchEntryRestrictingNamespace(key, "", "git", at(t, "2026-02-02"))
+	ent, restricted, err := f.MatchSignature(
+		testSignature(key, "git"), "", at(t, "2026-02-02"), NamespacePreferred,
+	)
 	if ent != nil || restricted {
-		t.Errorf("MatchEntryRestrictingNamespace() = %v, %v, want no entry", ent, restricted)
+		t.Errorf("MatchSignature() = %v, %v, want no entry", ent, restricted)
 	}
 	if err == nil || !strings.Contains(err.Error(), "expired") {
-		t.Errorf("MatchEntryRestrictingNamespace() error = %v, want an expiry error", err)
+		t.Errorf("MatchSignature() error = %v, want an expiry error", err)
 	}
 }
 
-// TestMatchEntryReportsEveryConstraintFailure covers a key listed twice where
-// neither listing is usable, so the caller learns why each one was rejected.
-func TestMatchEntryReportsEveryConstraintFailure(t *testing.T) {
+// When both entries for the key fail, the caller learns why each one failed.
+func TestMatchSignatureReportsEveryConstraintFailure(t *testing.T) {
 	f := parseLines(t,
 		`alice@example.com namespaces="email" `+testKey,
 		`alice@example.com valid-before="20200101Z" `+testKey,
 	)
 
-	entry, err := f.MatchEntry(f.Entries[0].PublicKey, "", "git", time.Now())
+	entry, _, err := f.MatchSignature(
+		testSignature(f.Entries[0].PublicKey, "git"), "", time.Now(), NamespaceChecked,
+	)
 	if entry != nil {
-		t.Error("MatchEntry() matched an unusable entry")
+		t.Error("MatchSignature() matched an unusable entry")
 	}
 	if err == nil {
-		t.Fatal("MatchEntry() error = nil, want the constraint failures")
+		t.Fatal("MatchSignature() error = nil, want the constraint failures")
 	}
 	for _, want := range []string{"line=1: namespace mismatch", "line=2: expired"} {
 		if !strings.Contains(err.Error(), want) {
-			t.Errorf("MatchEntry() error = %v, want it to contain %q", err, want)
+			t.Errorf("MatchSignature() error = %v, want it to contain %q", err, want)
 		}
 	}
 }

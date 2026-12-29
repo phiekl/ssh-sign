@@ -28,7 +28,7 @@ func (e *constraintError) Error() string {
 }
 
 // NamespaceConstraintResult extracts a conclusive namespace result from a
-// failed MatchEntry call.
+// failed [File.MatchSignature] call.
 func NamespaceConstraintResult(err error) (checked, matched bool) {
 	var constraintErr *constraintError
 	if !errors.As(err, &constraintErr) {
@@ -56,9 +56,12 @@ const (
 	NamespacePreferred
 )
 
-// MatchSignature matches the signing key, principal, namespace, time and FIDO
-// flags. It reports whether the selected entry restricted the namespace.
-// The caller must also verify the signature against the signed data.
+// MatchSignature matches the signing key, optional principal, namespace, time
+// and FIDO flags. It reports whether the selected entry restricted the
+// namespace. A nil entry means no match, even if the error is nil.
+// The caller must also verify the signature against the signed data and check
+// the key with [sshsig.CertificateValidAt], as an entry that lists a
+// certificate itself matches even after the certificate has expired.
 func (f *File) MatchSignature(
 	sig *sshsig.Signature, principal string, ts time.Time, mode NamespaceMode,
 ) (*Entry, bool, error) {
@@ -72,29 +75,39 @@ func (f *File) MatchSignature(
 	return f.matchEntry(sig.PublicKey, principal, sig.Namespace, ts, mode, fields)
 }
 
-// MatchEntry matches the public key, optional principal, namespace and time.
-// Use MatchSignature to enforce FIDO requirements when verifying a signature.
-func (f *File) MatchEntry(pk ssh.PublicKey, principal, ns string, ts time.Time) (*Entry, error) {
-	ent, _, err := f.matchEntry(pk, principal, ns, ts, NamespaceChecked, nil)
-	return ent, err
-}
-
-// MatchEntryIgnoringNamespace finds the first entry matching the given public
-// key and optional principal, without applying the entry's namespace
-// restriction. Time restrictions are still validated.
-func (f *File) MatchEntryIgnoringNamespace(
-	pk ssh.PublicKey, principal string, ts time.Time,
-) (*Entry, error) {
-	ent, _, err := f.matchEntry(pk, principal, "", ts, NamespaceIgnored, nil)
-	return ent, err
-}
-
-// MatchEntryRestrictingNamespace prefers an entry whose namespaces= restriction
-// permits ns. It returns an unrestricted fallback with restricted=false.
-func (f *File) MatchEntryRestrictingNamespace(
-	pk ssh.PublicKey, principal, ns string, ts time.Time,
-) (ent *Entry, restricted bool, err error) {
-	return f.matchEntry(pk, principal, ns, ts, NamespacePreferred, nil)
+// LookupPrincipals lists the names or patterns that find-principals would
+// report for pk at ts. It ignores namespace and FIDO requirements and cannot
+// authorize a signature. Use [File.MatchSignature] for that check.
+func (f *File) LookupPrincipals(pk ssh.PublicKey, ts time.Time) ([]string, error) {
+	if pk == nil {
+		return nil, errors.New("a public key is required")
+	}
+	ent, _, err := f.matchEntry(pk, "", "", ts, NamespaceIgnored, nil)
+	if err != nil {
+		return nil, fmt.Errorf("no allowed signers entry authorizes this signing key: %w", err)
+	}
+	var principals []string
+	switch {
+	case ent == nil:
+		return nil, errors.New("no allowed signers entry matches this signing key")
+	case ent.Options.CertAuthority:
+		principals = ent.CertificatePrincipals(pk)
+	default:
+		principals = strings.Split(ent.Principal, ",")
+		// Like ssh-keygen, stop at an empty pattern.
+		if i := slices.Index(principals, ""); i >= 0 {
+			principals = principals[:i]
+		}
+		// The caller prints one principal per line. Certificate principals
+		// were filtered in the same way when the entry was chosen.
+		principals = slices.DeleteFunc(principals, func(p string) bool {
+			return !listedPrincipal(p)
+		})
+	}
+	if len(principals) == 0 {
+		return nil, errors.New("the allowed signers entry for this key has no usable identities")
+	}
+	return principals, nil
 }
 
 func (f *File) matchEntry(

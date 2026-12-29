@@ -88,7 +88,7 @@ func TestParseSkipsACertificateAuthorityCertificate(t *testing.T) {
 	}
 }
 
-func TestMatchEntryCertAuthority(t *testing.T) {
+func TestMatchSignatureCertAuthority(t *testing.T) {
 	ca := newSigner(t)
 	caLine := keyLine(ca.PublicKey())
 	now := at(t, "2026-06-01")
@@ -209,54 +209,60 @@ func TestMatchEntryCertAuthority(t *testing.T) {
 			if ns == "" {
 				ns = "git"
 			}
-			entry, err := f.MatchEntry(tt.key, tt.principal, ns, now)
+			entry, _, err := f.MatchSignature(
+				testSignature(tt.key, ns), tt.principal, now, NamespaceChecked,
+			)
 			gotLine := 0
 			if entry != nil {
 				gotLine = entry.Line
 			}
 			if gotLine != tt.wantLine {
-				t.Errorf("MatchEntry() line = %d, want %d (err: %v)", gotLine, tt.wantLine, err)
+				t.Errorf("MatchSignature() line = %d, want %d (err: %v)", gotLine, tt.wantLine, err)
 			}
 			switch {
 			case tt.wantErr == "" && err != nil && tt.wantLine != 0:
-				t.Errorf("MatchEntry() error = %v, want nil", err)
+				t.Errorf("MatchSignature() error = %v, want nil", err)
 			case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
-				t.Errorf("MatchEntry() error = %v, want it to contain %q", err, tt.wantErr)
+				t.Errorf("MatchSignature() error = %v, want it to contain %q", err, tt.wantErr)
 			}
 		})
 	}
 }
 
-func TestMatchEntryChecksNamespaceWhenCertificatePrincipalFails(t *testing.T) {
+func TestMatchSignatureChecksNamespaceWhenCertificatePrincipalFails(t *testing.T) {
 	ca := newSigner(t)
 	file, err := Parse(strings.NewReader("alice cert-authority,namespaces=\"git\" " + keyLine(ca.PublicKey())))
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry, err := file.MatchEntry(issue(t, ca, "bob"), "", "file", at(t, "2026-06-01"))
+	entry, _, err := file.MatchSignature(
+		testSignature(issue(t, ca, "bob"), "file"), "", at(t, "2026-06-01"), NamespaceChecked,
+	)
 	if entry != nil || err == nil || !strings.Contains(err.Error(), "certificate not authorized") {
-		t.Fatalf("MatchEntry() = %v, %v, want a certificate authorization error", entry, err)
+		t.Fatalf("MatchSignature() = %v, %v, want a certificate authorization error", entry, err)
 	}
 	if checked, matched := NamespaceConstraintResult(err); !checked || matched {
 		t.Errorf("NamespaceConstraintResult() = %t, %t, want a namespace mismatch", checked, matched)
 	}
 }
 
-func TestMatchEntryCertAuthorityRejectsAForgedCertificate(t *testing.T) {
+func TestMatchSignatureCertAuthorityRejectsAForgedCertificate(t *testing.T) {
 	ca := newSigner(t)
 	cert := issue(t, ca, "alice@example.com")
 	cert.ValidPrincipals = []string{"mallory@example.com"}
 
 	f := parseLines(t, "* cert-authority "+keyLine(ca.PublicKey()))
-	entry, err := f.MatchEntry(cert, "mallory@example.com", "git", at(t, "2026-06-01"))
+	entry, _, err := f.MatchSignature(
+		testSignature(cert, "git"), "mallory@example.com", at(t, "2026-06-01"), NamespaceChecked,
+	)
 	if entry != nil || err == nil || !strings.Contains(err.Error(), "certificate signature") {
-		t.Errorf("MatchEntry() = %v, %v, want a certificate signature error", entry, err)
+		t.Errorf("MatchSignature() = %v, %v, want a certificate signature error", entry, err)
 	}
 }
 
 // OpenSSH after 10.6 refuses a CA signature with the legacy ssh-rsa SHA-1
 // algorithm when a cert-authority entry matches.
-func TestMatchEntryCertAuthorityRejectsSHA1RSASignatures(t *testing.T) {
+func TestMatchSignatureCertAuthorityRejectsSHA1RSASignatures(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -276,18 +282,20 @@ func TestMatchEntryCertAuthorityRejectsSHA1RSASignatures(t *testing.T) {
 			if cert.Signature.Format != algorithm {
 				t.Fatalf("signature format = %q, want %q", cert.Signature.Format, algorithm)
 			}
-			entry, err := f.MatchEntry(cert, "alice@example.com", "git", at(t, "2026-06-01"))
+			entry, _, err := f.MatchSignature(
+				testSignature(cert, "git"), "alice@example.com", at(t, "2026-06-01"), NamespaceChecked,
+			)
 			principals := f.Entries[0].CertificatePrincipals(cert)
 			if algorithm != ssh.KeyAlgoRSA {
 				if entry == nil || err != nil || len(principals) != 1 {
-					t.Errorf("MatchEntry() = %v, %v and CertificatePrincipals() = %q, want a match",
+					t.Errorf("MatchSignature() = %v, %v and CertificatePrincipals() = %q, want a match",
 						entry, err, principals)
 				}
 				return
 			}
 			const want = `certificate not authorized: certificate signed with disallowed algorithm "ssh-rsa"`
 			if entry != nil || err == nil || !strings.Contains(err.Error(), want) {
-				t.Errorf("MatchEntry() = %v, %v, want an error containing %q", entry, err, want)
+				t.Errorf("MatchSignature() = %v, %v, want an error containing %q", entry, err, want)
 			}
 			if principals != nil {
 				t.Errorf("CertificatePrincipals() = %q, want nil", principals)
@@ -320,9 +328,11 @@ func TestCriticalOptionsApplyOnlyWhenTrustingTheCA(t *testing.T) {
 			if tt.allowed {
 				want = &f.Entries[0]
 			}
-			got, err := f.MatchEntry(cert, "alice", "file", at(t, "2026-06-01"))
+			got, _, err := f.MatchSignature(
+				testSignature(cert, "file"), "alice", at(t, "2026-06-01"), NamespaceChecked,
+			)
 			if err != nil || got != want {
-				t.Errorf("MatchEntry() = %v, %v, want line %d", got, err, want.Line)
+				t.Errorf("MatchSignature() = %v, %v, want line %d", got, err, want.Line)
 			}
 			if names := f.Entries[0].CertificatePrincipals(cert); (len(names) != 0) != tt.allowed {
 				t.Errorf("CertificatePrincipals() = %q, want allowed = %v", names, tt.allowed)
@@ -355,7 +365,7 @@ func TestCertificatePrincipals(t *testing.T) {
 	}
 }
 
-func TestMatchEntryFindsNoEntryForAMislabelledKey(t *testing.T) {
+func TestMatchSignatureFindsNoEntryForAMislabelledKey(t *testing.T) {
 	ca, pk := newSigner(t), newSigner(t).PublicKey()
 	cert := issue(t, ca, "alice")
 	f := parseLines(t, "alice "+keyLine(pk), "alice cert-authority "+keyLine(ca.PublicKey()))
@@ -365,9 +375,9 @@ func TestMatchEntryFindsNoEntryForAMislabelledKey(t *testing.T) {
 		"custom plain key":   sshtest.CustomKey{PublicKey: pk, KeyType: ssh.KeyAlgoECDSA256},
 		"custom certificate": sshtest.CustomKey{PublicKey: cert, KeyType: ssh.CertAlgoRSAv01},
 	} {
-		got, err := f.MatchEntry(key, "alice", "file", at(t, "2026-06-01"))
+		got, _, err := f.MatchSignature(testSignature(key, "file"), "alice", at(t, "2026-06-01"), NamespaceChecked)
 		if got != nil || err != nil {
-			t.Errorf("MatchEntry(%s) = %v, %v, want no match", name, got, err)
+			t.Errorf("MatchSignature(%s) = %v, %v, want no match", name, got, err)
 		}
 	}
 }
@@ -382,32 +392,33 @@ func (k *countedCertificateKey) Marshal() []byte {
 	return k.PublicKey.Marshal()
 }
 
-func TestMatchEntryParsesCertificateOnceForUnrelatedCAs(t *testing.T) {
+func TestLookupPrincipalsParsesCertificateOnceForUnrelatedCAs(t *testing.T) {
 	pk := &countedCertificateKey{PublicKey: issue(t, newSigner(t), "alice@example.com")}
 	f := parseLines(t,
 		"* cert-authority "+keyLine(newSigner(t).PublicKey()),
 		"* cert-authority "+keyLine(newSigner(t).PublicKey()),
 		"* cert-authority "+keyLine(newSigner(t).PublicKey()),
 	)
-	if entry, err := f.MatchEntry(pk, "", "git", at(t, "2026-06-01")); entry != nil || err != nil {
-		t.Fatalf("MatchEntry() = %v, %v, want no entry and no error", entry, err)
+	names, err := f.LookupPrincipals(pk, at(t, "2026-06-01"))
+	if names != nil || err == nil || !strings.Contains(err.Error(), "no allowed signers entry") {
+		t.Fatalf("LookupPrincipals() = %q, %v, want no match", names, err)
 	}
 	if pk.marshalCalls != 1 {
 		t.Errorf("certificate encoding read %d times, want once", pk.marshalCalls)
 	}
 }
 
-func TestMatchEntryEncodesCertificateOnceForDirectEntries(t *testing.T) {
+func TestLookupPrincipalsEncodesCertificateOnceForDirectEntries(t *testing.T) {
 	cert := issue(t, newSigner(t), "alice@example.com")
 	pk := &countedCertificateKey{PublicKey: cert}
 	f := parseLines(t,
 		"* "+keyLine(newSigner(t).PublicKey()),
 		"* "+keyLine(newSigner(t).PublicKey()),
-		"* "+keyLine(cert),
+		"alice "+keyLine(cert),
 	)
-	entry, err := f.MatchEntry(pk, "", "git", at(t, "2026-06-01"))
-	if err != nil || entry != &f.Entries[2] {
-		t.Fatalf("MatchEntry() = %v, %v, want the third entry", entry, err)
+	names, err := f.LookupPrincipals(pk, at(t, "2026-06-01"))
+	if err != nil || !slices.Equal(names, []string{"alice"}) {
+		t.Fatalf("LookupPrincipals() = %q, %v, want alice from the third entry", names, err)
 	}
 	if pk.marshalCalls != 1 {
 		t.Errorf("certificate encoding read %d times, want once", pk.marshalCalls)
@@ -423,8 +434,10 @@ func TestCertificatePrincipalsMatchAfterAnEmptyPattern(t *testing.T) {
 		t.Errorf("CertificatePrincipals() = %q, want %q", got, cert.ValidPrincipals)
 	}
 	f = parseLines(t, ",alice@example.com cert-authority "+keyLine(ca.PublicKey()))
-	if entry, err := f.MatchEntry(cert, "", "git", at(t, "2026-06-01")); entry == nil || err != nil {
-		t.Errorf("MatchEntry() = %v, %v, want a match", entry, err)
+	if entry, _, err := f.MatchSignature(
+		testSignature(cert, "git"), "", at(t, "2026-06-01"), NamespaceChecked,
+	); entry == nil || err != nil {
+		t.Errorf("MatchSignature() = %v, %v, want a match", entry, err)
 	}
 }
 
@@ -436,19 +449,23 @@ func TestCertificatePrincipalsOmitUnlistableNames(t *testing.T) {
 		t.Errorf("CertificatePrincipals() = %q, want [eve]", got)
 	}
 	now := at(t, "2026-06-01")
-	if entry, err := f.MatchEntry(cert, "Smith, Alice", "git", now); entry == nil || err != nil {
-		t.Errorf("MatchEntry() = %v, %v, want an explicit match", entry, err)
+	if entry, _, err := f.MatchSignature(
+		testSignature(cert, "git"), "Smith, Alice", now, NamespaceChecked,
+	); entry == nil || err != nil {
+		t.Errorf("MatchSignature() = %v, %v, want an explicit match", entry, err)
 	}
 	f = parseLines(t, "Smith* cert-authority "+keyLine(ca.PublicKey()),
 		"eve cert-authority "+keyLine(ca.PublicKey()))
-	if entry, err := f.MatchEntry(cert, "", "git", now); entry != &f.Entries[1] || err != nil {
-		t.Errorf("MatchEntry() = %v, %v, want the second entry", entry, err)
+	if entry, _, err := f.MatchSignature(
+		testSignature(cert, "git"), "", now, NamespaceChecked,
+	); entry != &f.Entries[1] || err != nil {
+		t.Errorf("MatchSignature() = %v, %v, want the second entry", entry, err)
 	}
 }
 
 // Changing a certificate obtained from the parsed key must not authorize
 // another principal under the CA's original signature.
-func TestMatchEntryIgnoresChangesToACertificateCopy(t *testing.T) {
+func TestMatchSignatureIgnoresChangesToACertificateCopy(t *testing.T) {
 	ca := newSigner(t)
 	pk, err := sshsig.ParsePublicKey(strings.Fields(keyLine(issue(t, ca, "alice@example.com")))[1])
 	if err != nil {
@@ -461,22 +478,28 @@ func TestMatchEntryIgnoresChangesToACertificateCopy(t *testing.T) {
 	cert.ValidPrincipals = []string{"mallory@example.com"}
 
 	f := parseLines(t, "* cert-authority "+keyLine(ca.PublicKey()))
-	if entry, err := f.MatchEntry(pk, "mallory@example.com", "git", at(t, "2026-06-01")); entry != nil {
-		t.Errorf("MatchEntry() = %v, %v, want mallory not authorized", entry, err)
+	if entry, _, err := f.MatchSignature(
+		testSignature(pk, "git"), "mallory@example.com", at(t, "2026-06-01"), NamespaceChecked,
+	); entry != nil {
+		t.Errorf("MatchSignature() = %v, %v, want mallory not authorized", entry, err)
 	}
-	if entry, err := f.MatchEntry(pk, "alice@example.com", "git", at(t, "2026-06-01")); entry == nil {
-		t.Errorf("MatchEntry() = nil, %v, want alice authorized", err)
+	if entry, _, err := f.MatchSignature(
+		testSignature(pk, "git"), "alice@example.com", at(t, "2026-06-01"), NamespaceChecked,
+	); entry == nil {
+		t.Errorf("MatchSignature() = nil, %v, want alice authorized", err)
 	}
 }
 
 // OpenSSH cannot parse a principal with a NUL byte before its end.
-func TestMatchEntryRejectsAConcreteCertificateWithANULPrincipal(t *testing.T) {
+func TestMatchSignatureRejectsAConcreteCertificateWithANULPrincipal(t *testing.T) {
 	ca := newSigner(t)
 	cert := issue(t, ca, "alice@example.com\x00x")
 	f := parseLines(t, "* cert-authority "+keyLine(ca.PublicKey()))
-	entry, err := f.MatchEntry(cert, "alice@example.com", "git", at(t, "2026-06-01"))
+	entry, _, err := f.MatchSignature(
+		testSignature(cert, "git"), "alice@example.com", at(t, "2026-06-01"), NamespaceChecked,
+	)
 	if entry != nil || err == nil || !strings.Contains(err.Error(), "NUL byte") {
-		t.Errorf("MatchEntry() = %v, %v, want a NUL byte error", entry, err)
+		t.Errorf("MatchSignature() = %v, %v, want a NUL byte error", entry, err)
 	}
 }
 
@@ -510,8 +533,13 @@ func TestMatchingRejectsAnIncompleteCertificate(t *testing.T) {
 		"nil *agent.Key as CA":    nilAgentCA,
 	} {
 		t.Run(name, func(t *testing.T) {
-			if entry, err := f.MatchEntry(cert, "alice", "git", now); entry != nil || err == nil {
-				t.Errorf("MatchEntry() = %v, %v, want an error", entry, err)
+			if entry, _, err := f.MatchSignature(
+				testSignature(cert, "git"), "alice", now, NamespaceChecked,
+			); entry != nil || err == nil {
+				t.Errorf("MatchSignature() = %v, %v, want an error", entry, err)
+			}
+			if names, err := f.LookupPrincipals(cert, now); names != nil || err == nil {
+				t.Errorf("LookupPrincipals() = %q, %v, want an error", names, err)
 			}
 		})
 	}
