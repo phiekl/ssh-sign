@@ -126,8 +126,9 @@ func TestNewPublicKeyInfo(t *testing.T) {
 
 func TestNewPublicKeyInfoSecurityKeyApplication(t *testing.T) {
 	for name, keyLine := range map[string]string{
-		"ed25519": goldenSKED25519Key,
-		"ecdsa":   goldenSKECDSAKey,
+		"ed25519":  goldenSKED25519Key,
+		"ecdsa":    goldenSKECDSAKey,
+		"ecdsa384": goldenSKECDSA384Key,
 	} {
 		t.Run(name, func(t *testing.T) {
 			pk, err := ParsePublicKeyLine(keyLine)

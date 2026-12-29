@@ -89,16 +89,9 @@ func (k *mldsa87P384Key) Verify(data []byte, sig *ssh.Signature) error {
 	if len(sig.Blob) < mldsa87SignatureSize {
 		return fmt.Errorf("ssh: invalid %s signature size %d", KeyAlgoMLDSA87P384, len(sig.Blob))
 	}
-	r, rest, err := parsePositiveMpint(sig.Blob[mldsa87SignatureSize:])
+	r, s, err := parseECDSASignature(sig.Blob[mldsa87SignatureSize:])
 	if err != nil {
 		return fmt.Errorf("ssh: invalid %s signature: %w", KeyAlgoMLDSA87P384, err)
-	}
-	s, rest, err := parsePositiveMpint(rest)
-	if err != nil {
-		return fmt.Errorf("ssh: invalid %s signature: %w", KeyAlgoMLDSA87P384, err)
-	}
-	if len(rest) != 0 {
-		return fmt.Errorf("ssh: invalid %s signature: trailing data", KeyAlgoMLDSA87P384)
 	}
 
 	message := compositeMessage(mldsa87P384Label, data)
@@ -111,6 +104,23 @@ func (k *mldsa87P384Key) Verify(data []byte, sig *ssh.Signature) error {
 		return errors.New("ssh: signature did not verify")
 	}
 	return nil
+}
+
+// parseECDSASignature reads the mpint pair that hybrid and security key
+// signatures use for ECDSA.
+func parseECDSASignature(in []byte) (*big.Int, *big.Int, error) {
+	r, rest, err := parsePositiveMpint(in)
+	if err != nil {
+		return nil, nil, err
+	}
+	s, rest, err := parsePositiveMpint(rest)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(rest) != 0 {
+		return nil, nil, errors.New("trailing data")
+	}
+	return r, s, nil
 }
 
 // maxMpintSize is OpenSSH's SSHBUF_MAX_BIGNUM, plus a zero byte that keeps

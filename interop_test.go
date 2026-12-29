@@ -152,11 +152,11 @@ func writeAllowedSigner(t *testing.T, path, principal, keyLine string) {
 	}
 }
 
-func startRealSSHAgent(t *testing.T) {
+func startRealSSHAgent(t *testing.T, options ...string) {
 	t.Helper()
 	agent := requireProgram(t, "ssh-agent")
 	socket := filepath.Join(t.TempDir(), "agent.sock")
-	out := runProgram(t, "", agent, "-a", socket, "-s")
+	out := runProgram(t, "", agent, append(options, "-a", socket, "-s")...)
 
 	var pid string
 	for _, line := range strings.Split(out, "\n") {
@@ -288,14 +288,22 @@ func TestRSACertificateOpenSSHInterop(t *testing.T) {
 }
 
 func TestSecurityKeyOpenSSHInterop(t *testing.T) {
-	if os.Getenv("SSH_SIGN_TEST_SECURITY_KEY") == "" {
-		t.Skip("set SSH_SIGN_TEST_SECURITY_KEY=1 with a FIDO authenticator attached")
+	provider := os.Getenv("SSH_SIGN_TEST_SK_PROVIDER")
+	if provider == "" && os.Getenv("SSH_SIGN_TEST_SECURITY_KEY") == "" {
+		t.Skip("set SSH_SIGN_TEST_SECURITY_KEY for hardware or SSH_SIGN_TEST_SK_PROVIDER for a test authenticator")
 	}
 	keygen := requireProgram(t, "ssh-keygen")
 	sshAdd := requireProgram(t, "ssh-add")
-	startRealSSHAgent(t)
+	keyTypes := []string{"ed25519-sk", "ecdsa-sk"}
+	if provider != "" {
+		t.Setenv("SSH_SK_PROVIDER", provider)
+		startRealSSHAgent(t, "-P", provider)
+		keyTypes = append(keyTypes, "ecdsa384-sk")
+	} else {
+		startRealSSHAgent(t)
+	}
 
-	for _, keyType := range []string{"ed25519-sk", "ecdsa-sk"} {
+	for _, keyType := range keyTypes {
 		t.Run(keyType, func(t *testing.T) {
 			dir := t.TempDir()
 			key := filepath.Join(dir, "key")
@@ -335,6 +343,18 @@ func TestSecurityKeyOpenSSHInterop(t *testing.T) {
 			}
 			verifyWithOpenSSH(t, keygen, allowed, signature, "file", "interop@example.com", data)
 		})
+	}
+	// The test provider can issue disposable certificates without further
+	// interaction with a hardware token.
+	if provider != "" {
+		for _, pair := range []struct{ subject, ca string }{
+			{"ecdsa384-sk", "ed25519"}, {"ed25519", "ecdsa384-sk"},
+		} {
+			t.Run(pair.subject+"/ca="+pair.ca, func(t *testing.T) {
+				testCertificateInterop(t, keygen, sshAdd, pair.subject, pair.ca)
+				testRevokedKeyType(t, keygen, sshAdd, pair.subject, pair.ca)
+			})
+		}
 	}
 }
 
@@ -935,12 +955,12 @@ func TestMLDSACertificateMatchesOpenSSH(t *testing.T) {
 		t.Run(tt.subject+"/ca="+tt.ca, func(t *testing.T) {
 			requireKeyType(t, keygen, tt.subject)
 			requireKeyType(t, keygen, tt.ca)
-			testMLDSACertificateInterop(t, keygen, sshAdd, tt.subject, tt.ca)
+			testCertificateInterop(t, keygen, sshAdd, tt.subject, tt.ca)
 		})
 	}
 }
 
-func testMLDSACertificateInterop(t *testing.T, keygen, sshAdd, subjectType, caType string) {
+func testCertificateInterop(t *testing.T, keygen, sshAdd, subjectType, caType string) {
 	t.Helper()
 	dir := t.TempDir()
 	key := filepath.Join(dir, "key")
@@ -948,15 +968,15 @@ func testMLDSACertificateInterop(t *testing.T, keygen, sshAdd, subjectType, caTy
 	dataPath := filepath.Join(dir, "data")
 	allowed := filepath.Join(dir, "allowed_signers")
 	revoked := filepath.Join(dir, "revoked")
-	const data = "ML-DSA certificate interoperability test\n"
-	const principal = "mldsa-test@example.test"
+	const data = "certificate interoperability test\n"
+	const principal = "cert-test@example.test"
 	if err := os.WriteFile(dataPath, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	keyLine := generateOpenSSHKey(t, keygen, subjectType, key)
 	caLine := generateOpenSSHKey(t, keygen, caType, ca)
 	certLine, signature := signWithOpenSSHCertificate(t, keygen, sshAdd, ca, key, dataPath,
-		"mldsa", "-n", principal, "-V", "-1d:+1d")
+		"cert", "-n", principal, "-V", "-1d:+1d")
 
 	armored, stderr, code := run(t, "sign", "-k", certLine, "-f", dataPath, "-n", "file")
 	if code != 0 {

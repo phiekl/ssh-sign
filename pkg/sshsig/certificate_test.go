@@ -178,8 +178,9 @@ func TestIncompleteCertificatesGiveErrors(t *testing.T) {
 		},
 	}
 	for name, line := range map[string]string{
-		"Ed25519":   PublicKeyString(testCertificate(t, ssh.UserCert, 0, ssh.CertTimeInfinity)),
-		"ML-DSA-87": readTestdata(t, "mldsa87-p384-cert.pub"),
+		"Ed25519":            PublicKeyString(testCertificate(t, ssh.UserCert, 0, ssh.CertTimeInfinity)),
+		"ML-DSA-87":          readTestdata(t, "mldsa87-p384-cert.pub"),
+		"P-384 security key": goldenSKECDSA384Cert,
 	} {
 		newCert := func() *ssh.Certificate {
 			pk, err := ParsePublicKeyLine(line)
@@ -498,7 +499,7 @@ func TestKeysMustNameTheirType(t *testing.T) {
 			labelled(ssh.CertAlgoRSAv01, cert), "", ssh.CertAlgoRSAv01, ssh.CertAlgoED25519v01,
 		},
 		"ML-DSA-87 certificate as another certificate": {
-			labelled(ssh.CertAlgoRSAv01, mldsa87), "", ssh.CertAlgoRSAv01, KeyAlgoMLDSA87P384 + hybridCertSuffix,
+			labelled(ssh.CertAlgoRSAv01, mldsa87), "", ssh.CertAlgoRSAv01, certAlgoMLDSA87P384,
 		},
 		"certificate as a plain key": {
 			labelled(ssh.KeyAlgoED25519, cert), "", ssh.KeyAlgoED25519, ssh.CertAlgoED25519v01,

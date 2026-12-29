@@ -12,10 +12,15 @@ and `golang.org/x/crypto/ssh`. The [interoperability tests](../interop_test.go)
 sign and verify in both directions with `ssh-keygen` and compare allowed
 signers behavior.
 
+## FIDO security keys
+
 By default, `ssh-keygen -Y verify` and `ssh-sign` accept valid FIDO signatures
-with the user presence flag clear. `pkg/sshsig` verifies these signatures
-because `golang.org/x/crypto/ssh` requires user presence when verifying
-directly through `ssh.PublicKey.Verify`.
+with the user presence flag clear. Direct calls to `ssh.PublicKey.Verify`
+on plain security keys require user presence. The P-384 implementation
+follows the same rule as `golang.org/x/crypto/ssh` for P-256.
+`TestSecurityKeyVerifyRequiresUserPresence` checks both curves with and
+without touch. It also checks that `sshsig.Verify` accepts all four
+signatures and leaves the touch requirement to the allowed signers file.
 
 Go callers should use `allowedsigners.File.MatchSignature` in place of
 `MatchEntry`, `MatchEntryIgnoringNamespace` and
@@ -41,14 +46,31 @@ certificates. It compares verification and principal lookup with OpenSSH
 that a directly trusted certificate can still match after a CA entry
 rejects its critical options.
 
+OpenSSH 10.7 added `sk-ecdsa-sha2-nistp384@openssh.com`. Following
+[PROTOCOL.u2f](https://github.com/openssh/openssh-portable/blob/V_10_7_P1/PROTOCOL.u2f),
+both ECDSA security key types use SHA-256 for the application and message
+digests. The outer digest uses SHA-256 for P-256 and SHA-384 for P-384.
+For WebAuthn signatures, `TestWebAuthnSignatures` checks both curves and
+both signature names per curve. The verifier checks the challenge and
+origin in the signed client data and includes any authenticator extensions.
+`TestWebAuthnCA` checks which signature names a CA entry accepts.
+
+`TestSecurityKeyOpenSSHInterop` signs and verifies in both directions
+through OpenSSH. Set `SSH_SIGN_TEST_SECURITY_KEY=1` to run the Ed25519 and
+P-256 cases on hardware. To use OpenSSH 10.7's test authenticator, set
+`SSH_SIGN_TEST_SK_PROVIDER` to the absolute path of `sk-dummy.so` and
+`SSH_SK_HELPER` to the matching `ssh-sk-helper`. This also tests P-384
+signing, certificates and revocations, with the P-384 key as both subject
+and CA.
+
 ## Keys from Go callers
 
 The command line tool only uses keys that it has parsed or that an SSH agent
 has sent. The cases in this section can only come from Go callers of the
 packages.
 
-An `*ssh.Certificate` for an `ssh-mldsa87-p384` key panics in `Type` and
-`Marshal`, as `x/crypto` does not know that key type.
+An `*ssh.Certificate` for an `ssh-mldsa87-p384` key or a P-384 security key
+panics in `Type` and `Marshal`, as `x/crypto` does not know those keys.
 `sshsig.CertificateDetails` returns such a certificate, and the packages accept
 it. Callers can read its type and encoding through `sshsig.AsCertificate` or
 `sshsig.NewPublicKeyInfo`. `TestSignWithACertificateXCryptoCannotName` checks

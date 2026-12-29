@@ -20,6 +20,7 @@ var supportedKeyTypes = map[string]bool{
 	ssh.KeyAlgoECDSA384:   true,
 	ssh.KeyAlgoECDSA521:   true,
 	ssh.KeyAlgoSKECDSA256: true,
+	KeyAlgoSKECDSA384:     true,
 	ssh.KeyAlgoED25519:    true,
 	ssh.KeyAlgoSKED25519:  true,
 	KeyAlgoMLDSA44Ed25519: true,
@@ -32,9 +33,21 @@ var supportedCertificateTypes = map[string]bool{
 	ssh.CertAlgoECDSA384v01:    true,
 	ssh.CertAlgoECDSA521v01:    true,
 	ssh.CertAlgoSKECDSA256v01:  true,
+	CertAlgoSKECDSA384v01:      true,
 	ssh.CertAlgoED25519v01:     true,
 	ssh.CertAlgoSKED25519v01:   true,
 	ssh.CertAlgoMLDSA44Ed25519: true,
+	certAlgoMLDSA87P384:        true,
+}
+
+// extraKeyFormats extends x/crypto with the plain keys and corresponding
+// certificate types that OpenSSH 10.7 added.
+var extraKeyFormats = map[string]struct {
+	certType string
+	parse    func([]byte) (ssh.PublicKey, error)
+}{
+	KeyAlgoMLDSA87P384: {certAlgoMLDSA87P384, parseMLDSA87P384Key},
+	KeyAlgoSKECDSA384:  {CertAlgoSKECDSA384v01, parseSKECDSA384Key},
 }
 
 // keyTypeLabels are the further names OpenSSH's key table gives RSA and
@@ -46,6 +59,8 @@ var keyTypeLabels = map[string]bool{
 	ssh.CertAlgoRSASHA512v01:                               true,
 	"webauthn-sk-ecdsa-sha2-nistp256@openssh.com":          true,
 	"webauthn-sk-ecdsa-sha2-nistp256-cert-v01@openssh.com": true,
+	"webauthn-sk-ecdsa-sha2-nistp384@openssh.com":          true,
+	"webauthn-sk-ecdsa-sha2-nistp384-cert-v01@openssh.com": true,
 }
 
 // KnownKeyType reports whether OpenSSH recognizes keyType as the declared type
@@ -61,6 +76,7 @@ var openSSHKeyNames = map[string]string{
 	ssh.KeyAlgoECDSA384:   "ECDSA",
 	ssh.KeyAlgoECDSA521:   "ECDSA",
 	ssh.KeyAlgoSKECDSA256: "ECDSA-SK",
+	KeyAlgoSKECDSA384:     "ECDSA384-SK",
 	ssh.KeyAlgoED25519:    "ED25519",
 	ssh.KeyAlgoSKED25519:  "ED25519-SK",
 	KeyAlgoMLDSA44Ed25519: "MLDSA44-ED25519",
@@ -86,8 +102,7 @@ func OpenSSHKeyName(pk ssh.PublicKey) string {
 }
 
 func isSupportedKeyType(keyType string) bool {
-	_, hybrid := hybridCertKeyType(keyType)
-	return hybrid || supportedKeyTypes[keyType] || supportedCertificateTypes[keyType]
+	return supportedKeyTypes[keyType] || supportedCertificateTypes[keyType]
 }
 
 // isParsedKeyType adds DSA keys, which parse as in v0.5.1, and signature

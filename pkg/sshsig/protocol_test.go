@@ -105,6 +105,15 @@ const goldenSKNoTouchKey = "sk-ssh-ed25519@openssh.com " +
 
 const goldenSKNoTouch = sshtest.SKNoTouch
 
+// OpenSSH 10.7 produced this signature with its test authenticator.
+const goldenSKECDSA384Key = "sk-ecdsa-sha2-nistp384@openssh.com " +
+	"AAAAInNrLWVjZHNhLXNoYTItbmlzdHAzODRAb3BlbnNzaC5jb20AAAAIbmlzdHAzODQAAA" +
+	"BhBHfUC5vEO19G7ZXNG2Hd/U+oGKDb4kfuP95SQaRRSxK9BxQUV1cLJnTSpfAEr9mlRR7M" +
+	"xM8DZDIsGfivyYdRdvkBao38B8ETePnpWpOpJMhfscgHWfH87AzT9Vdh1xUBywAAAARzc2" +
+	"g6"
+
+const goldenSKECDSA384 = sshtest.SKECDSA384
+
 // Produced the same way by OpenSSH 10.6p2, which added ssh-mldsa44-ed25519.
 const goldenMLDSA44Ed25519Key = "ssh-mldsa44-ed25519 " +
 	"AAAAE3NzaC1tbGRzYTQ0LWVkMjU1MTkAAAVATTvYcgcD+OmoK52DENQ30Xua3AZ34GDK" +
@@ -341,6 +350,12 @@ func TestParseSignatureOpenSSHVectors(t *testing.T) {
 			keyLine:   goldenSKECDSAKey,
 			hash:      HashSHA512,
 			sigFormat: ssh.KeyAlgoSKECDSA256,
+		},
+		"security key ecdsa384": {
+			armored:   goldenSKECDSA384,
+			keyLine:   goldenSKECDSA384Key,
+			hash:      HashSHA512,
+			sigFormat: KeyAlgoSKECDSA384,
 		},
 		"security key verify-required": {
 			armored:   goldenSKVerified,
@@ -1044,6 +1059,7 @@ func TestSecurityKeyFieldsFromOpenSSHVectors(t *testing.T) {
 	}{
 		"ed25519":           {armored: goldenSKED25519, flags: 0x01, counter: 5},
 		"ecdsa":             {armored: goldenSKECDSA, flags: 0x01, counter: 12},
+		"ecdsa384":          {armored: goldenSKECDSA384, flags: 0x01, counter: 0x12345678},
 		"verify-required":   {armored: goldenSKVerified, flags: 0x05, counter: 13},
 		"no-touch-required": {armored: goldenSKNoTouch, flags: 0x00, counter: 12},
 	}

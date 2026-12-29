@@ -199,8 +199,9 @@ A CA entry rejects certificates with critical options other than
 report user verification even if the entry says `no-verify-required`.
 Noncritical certificate extensions impose no restrictions.
 
-Supported CA keys include `ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`
-and the hybrid key types `ssh-mldsa44-ed25519` and `ssh-mldsa87-p384`.
+Supported CA keys include `ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`,
+FIDO keys such as `sk-ecdsa-sha2-nistp384@openssh.com` and the hybrid key
+types `ssh-mldsa44-ed25519` and `ssh-mldsa87-p384`.
 A hybrid certificate type is the subject key type followed by `-cert`, for
 example `ssh-mldsa87-p384-cert`. For `cert-authority` entries, RSA CA
 signatures must use `rsa-sha2-256` or `rsa-sha2-512`.

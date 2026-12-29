@@ -347,13 +347,8 @@ func readSecurityKeyApplication(keyType string, blob []byte) (string, error) {
 		}
 		err := ssh.Unmarshal(blob, &wire)
 		return wire.Application, err
-	case ssh.KeyAlgoSKECDSA256:
-		var wire struct {
-			Name        string
-			Curve       string
-			Key         []byte
-			Application string
-		}
+	case ssh.KeyAlgoSKECDSA256, KeyAlgoSKECDSA384:
+		var wire skECDSAWire
 		err := ssh.Unmarshal(blob, &wire)
 		return wire.Application, err
 	}
@@ -381,5 +376,5 @@ func normalizeSecurityKeyApplication(pk ssh.PublicKey) (ssh.PublicKey, error) {
 	}
 	// The application is the final SSH string in both security key formats.
 	prefix := blob[:len(blob)-4-len(application)]
-	return ssh.ParsePublicKey(append(bytes.Clone(prefix), ssh.Marshal(struct{ Application string }{normalized})...))
+	return parseAnyPublicKeyBlob(append(bytes.Clone(prefix), ssh.Marshal(struct{ Application string }{normalized})...))
 }

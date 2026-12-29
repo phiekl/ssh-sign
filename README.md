@@ -55,6 +55,10 @@ subject keys and as CA keys.
 OpenSSH 10.6 added support for `ssh-mldsa44-ed25519`. OpenSSH 10.7 added
 support for `ssh-mldsa87-p384`.
 
+For FIDO security keys, `ssh-sign` supports Ed25519 and ECDSA on P-256
+and P-384. OpenSSH 10.7 added the P-384 type, `ecdsa384-sk`. Both ECDSA
+key types also support verification of WebAuthn signatures.
+
 ### Signing Git commits and tags
 
 Git can use `ssh-sign` to sign and verify commits and tags. To use your

@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+	"pxy.se/go/ssh-sign/internal/sshtest"
 	"pxy.se/go/ssh-sign/pkg/cli"
 	"pxy.se/go/ssh-sign/pkg/sshsig"
 )
@@ -165,6 +166,7 @@ func TestSignWithACertificateXCryptoCannotName(t *testing.T) {
 			readTestdata(t, "mldsa87-p384-sha512.sig"), readTestdata(t, "mldsa87-p384-cert.pub"),
 			sshsig.KeyAlgoMLDSA87P384 + "-cert",
 		},
+		"P-384 security key": {sshtest.SKECDSA384, sshtest.SKECDSA384Cert, sshsig.CertAlgoSKECDSA384v01},
 	} {
 		sig, err := sshsig.SignatureRead(strings.NewReader(tt.signature))
 		if err != nil {

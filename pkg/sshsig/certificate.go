@@ -27,8 +27,7 @@ import (
 const certificateSuffix = "-cert-v01@openssh.com"
 
 func isCertificateType(keyType string) bool {
-	_, hybrid := hybridCertKeyType(keyType)
-	return hybrid || keyType == ssh.CertAlgoMLDSA44Ed25519 || strings.HasSuffix(keyType, certificateSuffix)
+	return isMLDSACertificateType(keyType) || strings.HasSuffix(keyType, certificateSuffix)
 }
 
 // CertificateValidAt requires a user certificate with a valid CA signature,
@@ -107,8 +106,8 @@ func (k *Certificate) signatureValid() error {
 }
 
 func (k *Certificate) Type() string {
-	if keyType := k.cert.Key.Type(); isHybridKeyType(keyType) {
-		return keyType + hybridCertSuffix
+	if format, ok := extraKeyFormats[k.cert.Key.Type()]; ok {
+		return format.certType
 	}
 	return k.cert.Type()
 }
@@ -119,15 +118,15 @@ func (k *Certificate) Verify(data []byte, sig *ssh.Signature) error {
 	return verifySignature(k.cert.Key, data, sig)
 }
 
-// encodedMLDSACertificate adapts a caller-owned certificate for encoding.
-type encodedMLDSACertificate struct {
+// encodedCertificate adapts a caller-owned certificate for encoding.
+type encodedCertificate struct {
 	*ssh.Certificate
 	blob []byte
 }
 
-func (k *encodedMLDSACertificate) Type() string { return k.Key.Type() + hybridCertSuffix }
+func (k *encodedCertificate) Type() string { return extraKeyFormats[k.Key.Type()].certType }
 
-func (k *encodedMLDSACertificate) Marshal() []byte { return bytes.Clone(k.blob) }
+func (k *encodedCertificate) Marshal() []byte { return bytes.Clone(k.blob) }
 
 // isNilKey reports whether pk is nil or holds a nil pointer, such as a nil
 // *agent.Key, whose methods panic.
@@ -277,14 +276,15 @@ func encodable(pk ssh.PublicKey) (ssh.PublicKey, error) {
 	if err := checkCertificateKeys(cert); err != nil {
 		return nil, err
 	}
-	if !isHybridKeyType(cert.Key.Type()) {
+	format, ok := extraKeyFormats[cert.Key.Type()]
+	if !ok {
 		return pk, nil
 	}
-	blob, err := marshalMLDSACertificate(cert)
+	blob, err := marshalExtendedCertificate(cert, format.certType)
 	if err != nil {
 		return nil, fmt.Errorf("encoding certificate: %w", err)
 	}
-	return &encodedMLDSACertificate{Certificate: cert, blob: blob}, nil
+	return &encodedCertificate{Certificate: cert, blob: blob}, nil
 }
 
 // parseKeyBlob parses a public key and keeps the encoding of a certificate.
@@ -493,7 +493,8 @@ func AsCertificate(pk ssh.PublicKey) (*Certificate, error) {
 
 // CertificateDetails returns a concrete certificate as-is, or an editable copy
 // of the certificate another public key holds. It returns nil for plain keys.
-// For ML-DSA subjects, use the immutable Certificate for Type and Marshal.
+// For subjects x/crypto cannot name, use the immutable Certificate for Type
+// and Marshal.
 func CertificateDetails(pk ssh.PublicKey) (*ssh.Certificate, error) {
 	cert, ok := pk.(*ssh.Certificate)
 	if pk == nil || ok && cert == nil {
@@ -577,7 +578,7 @@ func unwrapCertificate(pk ssh.PublicKey) (*ssh.Certificate, error) {
 			return nil, err
 		}
 		return key.cert, nil
-	case *encodedMLDSACertificate:
+	case *encodedCertificate:
 		return key.Certificate, nil
 	}
 	return CertificateDetails(pk)

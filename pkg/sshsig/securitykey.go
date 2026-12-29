@@ -5,15 +5,61 @@
 package sshsig
 
 import (
+	"bytes"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/sha256"
+	"crypto/sha512"
 	"errors"
 	"fmt"
-	"math/big"
 
 	"golang.org/x/crypto/ssh"
 )
+
+// KeyAlgoSKECDSA384 is the P-384 security key type added in OpenSSH 10.7.
+const KeyAlgoSKECDSA384 = "sk-ecdsa-sha2-nistp384@openssh.com"
+
+// CertAlgoSKECDSA384v01 is the certificate type for KeyAlgoSKECDSA384.
+const CertAlgoSKECDSA384v01 = "sk-ecdsa-sha2-nistp384-cert-v01@openssh.com"
+
+type skECDSAWire struct {
+	Name        string
+	Curve       string
+	Key         []byte
+	Application string
+}
+
+type skECDSA384Key struct {
+	key  *ecdsa.PublicKey
+	blob []byte
+}
+
+func parseSKECDSA384Key(in []byte) (ssh.PublicKey, error) {
+	var wire skECDSAWire
+	if err := ssh.Unmarshal(in, &wire); err != nil {
+		return nil, err
+	}
+	if wire.Name != KeyAlgoSKECDSA384 || wire.Curve != "nistp384" {
+		return nil, fmt.Errorf("ssh: invalid key type or curve for %s", KeyAlgoSKECDSA384)
+	}
+	key, err := ecdsa.ParseUncompressedPublicKey(elliptic.P384(), wire.Key)
+	if err != nil {
+		return nil, fmt.Errorf("ssh: invalid %s key: %w", KeyAlgoSKECDSA384, err)
+	}
+	return &skECDSA384Key{key: key, blob: bytes.Clone(in)}, nil
+}
+
+func (k *skECDSA384Key) Type() string                      { return KeyAlgoSKECDSA384 }
+func (k *skECDSA384Key) Marshal() []byte                   { return bytes.Clone(k.blob) }
+func (k *skECDSA384Key) CryptoPublicKey() crypto.PublicKey { return k.key }
+
+// Verify requires user presence for direct callers, as x/crypto does for
+// P-256 security keys.
+func (k *skECDSA384Key) Verify(data []byte, sig *ssh.Signature) error {
+	return verifySecurityKey(k, data, sig, true)
+}
 
 // verifySignature is pk.Verify, except that security key signatures need no
 // user presence flag. x/crypto requires it, while ssh-keygen leaves it to the
@@ -27,7 +73,7 @@ func verifySignature(pk ssh.PublicKey, data []byte, sig *ssh.Signature) error {
 		key = cert.Key
 	}
 	if isSecurityKey(key.Type()) {
-		return verifySecurityKey(key, data, sig)
+		return verifySecurityKey(key, data, sig, false)
 	}
 	key, err := verifiablePublicKey(key)
 	if err != nil {
@@ -37,25 +83,35 @@ func verifySignature(pk ssh.PublicKey, data []byte, sig *ssh.Signature) error {
 }
 
 // verifySecurityKey follows OpenSSH's PROTOCOL.u2f.
-func verifySecurityKey(pk ssh.PublicKey, data []byte, sig *ssh.Signature) error {
-	if sig.Format != pk.Type() {
-		return fmt.Errorf("ssh: signature type %s for key type %s", sig.Format, pk.Type())
+func verifySecurityKey(pk ssh.PublicKey, data []byte, sig *ssh.Signature, requirePresence bool) error {
+	if err := validateSignatureFormat(pk, sig.Format); err != nil {
+		return err
 	}
 	// Parse keys such as an agent's, which hold only their encoding.
-	parsed, err := ssh.ParsePublicKey(pk.Marshal())
+	parsed, err := parsePublicKeyBlob(pk.Marshal())
 	if err != nil {
 		return err
 	}
-	if parsed, err = normalizeSecurityKeyApplication(parsed); err != nil {
-		return err
+	if parsed.Type() != pk.Type() {
+		return fmt.Errorf("ssh: security key type does not match its encoding")
 	}
 	application, err := readSecurityKeyApplication(parsed.Type(), parsed.Marshal())
 	if err != nil {
 		return err
 	}
-	var fields SecurityKeyFields
-	if err := ssh.Unmarshal(sig.Rest, &fields); err != nil {
+	fields, web, err := parseSecurityKeyFields(pk.Type(), sig)
+	if err != nil {
 		return err
+	}
+	if requirePresence && !fields.UserPresence() {
+		return errors.New("ssh: signature missing required user presence flag")
+	}
+	var extensions []byte
+	if web != nil {
+		if err := web.checkChallenge(data); err != nil {
+			return err
+		}
+		data, extensions = web.ClientData, web.Extensions
 	}
 	applicationDigest := sha256.Sum256([]byte(application))
 	dataDigest := sha256.Sum256(data)
@@ -63,8 +119,9 @@ func verifySecurityKey(pk ssh.PublicKey, data []byte, sig *ssh.Signature) error 
 		ApplicationDigest []byte `ssh:"rest"`
 		Flags             byte
 		Counter           uint32
+		Extensions        []byte `ssh:"rest"`
 		MessageDigest     []byte `ssh:"rest"`
-	}{applicationDigest[:], fields.Flags, fields.Counter, dataDigest[:]})
+	}{applicationDigest[:], fields.Flags, fields.Counter, extensions, dataDigest[:]})
 
 	switch key := parsed.(ssh.CryptoPublicKey).CryptoPublicKey().(type) {
 	case ed25519.PublicKey:
@@ -75,16 +132,26 @@ func verifySecurityKey(pk ssh.PublicKey, data []byte, sig *ssh.Signature) error 
 			return errors.New("ssh: signature did not verify")
 		}
 	case *ecdsa.PublicKey:
-		var ecSig struct{ R, S *big.Int }
-		if err := ssh.Unmarshal(sig.Blob, &ecSig); err != nil {
-			return err
+		r, s, err := parseECDSASignature(sig.Blob)
+		if err != nil {
+			return fmt.Errorf("ssh: invalid ECDSA signature: %w", err)
 		}
-		digest := sha256.Sum256(signed)
-		if !ecdsa.Verify(key, digest[:], ecSig.R, ecSig.S) {
+		if !ecdsa.Verify(key, skECDSADigest(pk.Type(), signed), r, s) {
 			return errors.New("ssh: signature did not verify")
 		}
 	default:
 		return fmt.Errorf("unsupported security key type %q", pk.Type())
 	}
 	return nil
+}
+
+// skECDSADigest computes the outer digest. Both curves use SHA-256 for the
+// application and message digests inside the signed data.
+func skECDSADigest(keyType string, signed []byte) []byte {
+	if keyType == KeyAlgoSKECDSA384 {
+		digest := sha512.Sum384(signed)
+		return digest[:]
+	}
+	digest := sha256.Sum256(signed)
+	return digest[:]
 }

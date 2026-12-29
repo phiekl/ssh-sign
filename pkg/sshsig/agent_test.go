@@ -441,7 +441,8 @@ func (a listedAgent) Signers() ([]ssh.Signer, error) { return a.signers, nil }
 // x/crypto cannot name the subject keys of these certificates.
 func TestAgentOffersACertificateXCryptoCannotName(t *testing.T) {
 	for name, line := range map[string]string{
-		"ML-DSA-87": readTestdata(t, "mldsa87-p384-cert.pub"),
+		"P-384 security key": goldenSKECDSA384Cert,
+		"ML-DSA-87":          readTestdata(t, "mldsa87-p384-cert.pub"),
 	} {
 		pk, err := ParsePublicKeyLine(line)
 		if err != nil {

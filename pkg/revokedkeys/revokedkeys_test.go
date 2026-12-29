@@ -251,6 +251,7 @@ func TestParseSkipsSmallRSACertificateSubjects(t *testing.T) {
 		ssh.CertAlgoRSAv01, ssh.KeyAlgoRSA, ssh.KeyAlgoED25519,
 		ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512, ssh.CertAlgoRSASHA256v01, ssh.CertAlgoRSASHA512v01,
 		"webauthn-sk-ecdsa-sha2-nistp256@openssh.com", "webauthn-sk-ecdsa-sha2-nistp256-cert-v01@openssh.com",
+		"webauthn-sk-ecdsa-sha2-nistp384@openssh.com", "webauthn-sk-ecdsa-sha2-nistp384-cert-v01@openssh.com",
 	} {
 		for _, key := range []string{blob, strings.Fields(keyLine(small))[1]} {
 			l := parse(t, label+" "+key+"\n"+keyLine(other.PublicKey())+"\n")

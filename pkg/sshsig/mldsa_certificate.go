@@ -8,14 +8,15 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"fmt"
+	"slices"
 	"strings"
 
 	"golang.org/x/crypto/ssh"
 )
 
-// parseCertificateWithMLDSA handles certificates with an ML-DSA subject or CA,
-// or a DSA CA.
-func parseCertificateWithMLDSA(blob []byte) (*Certificate, error) {
+// parseExtendedCertificate handles certificates whose subject or CA uses a
+// format x/crypto cannot read.
+func parseExtendedCertificate(blob []byte) (*Certificate, error) {
 	blob = bytes.Clone(blob)
 	nonce, key, wire, err := readCertificateWire(blob)
 	if err != nil {
@@ -25,9 +26,6 @@ func parseCertificateWithMLDSA(blob []byte) (*Certificate, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid certificate CA key: %w", err)
 	}
-	if !isMLDSAKeyType(key.Type()) && !isMLDSAKeyType(ca.Type()) && ca.Type() != ssh.InsecureKeyAlgoDSA {
-		return nil, fmt.Errorf("certificate has no ML-DSA key")
-	}
 	var sig ssh.Signature
 	if err := ssh.Unmarshal(wire.Signature, &sig); err != nil {
 		return nil, fmt.Errorf("invalid certificate signature: %w", err)
@@ -35,7 +33,13 @@ func parseCertificateWithMLDSA(blob []byte) (*Certificate, error) {
 	if err := validateSignatureFormat(ca, sig.Format); err != nil {
 		return nil, fmt.Errorf("invalid certificate signature: %w", err)
 	}
-	if !isSecurityKey(sig.Format) && len(sig.Rest) != 0 {
+	// Preserve x/crypto's errors for unrelated certificate formats.
+	webAuthn := slices.Contains(webAuthnFormats[ca.Type()], sig.Format)
+	if !needsExtendedParser(key.Type()) && !needsExtendedParser(ca.Type()) &&
+		ca.Type() != ssh.InsecureKeyAlgoDSA && !webAuthn {
+		return nil, fmt.Errorf("certificate uses only standard key formats")
+	}
+	if !isSecurityKey(ca.Type()) && len(sig.Rest) != 0 {
 		return nil, fmt.Errorf("invalid trailing data in certificate signature")
 	}
 	cert := &ssh.Certificate{
@@ -127,14 +131,14 @@ func parseCertificateSubject(algorithm string, fields []byte) (ssh.PublicKey, []
 		keyType, fieldCount = ssh.KeyAlgoSKED25519, 2
 	case ssh.CertAlgoSKECDSA256v01:
 		keyType, fieldCount = ssh.KeyAlgoSKECDSA256, 3
+	case CertAlgoSKECDSA384v01:
+		keyType, fieldCount = KeyAlgoSKECDSA384, 3
 	case ssh.CertAlgoMLDSA44Ed25519:
 		keyType, fieldCount = ssh.KeyAlgoMLDSA44Ed25519, 1
+	case certAlgoMLDSA87P384:
+		keyType, fieldCount = KeyAlgoMLDSA87P384, 1
 	default:
-		hybrid, ok := hybridCertKeyType(algorithm)
-		if !ok {
-			return nil, nil, fmt.Errorf("unsupported certificate type %s", QuoteToken(algorithm))
-		}
-		keyType, fieldCount = hybrid, 1
+		return nil, nil, fmt.Errorf("unsupported certificate type %s", QuoteToken(algorithm))
 	}
 	rest := fields
 	for range fieldCount {
@@ -154,15 +158,15 @@ func parseCertificateSubject(algorithm string, fields []byte) (ssh.PublicKey, []
 	return key, rest, err
 }
 
-// isMLDSAKeyType includes ssh-mldsa44-ed25519, whose certificates x/crypto
+// needsExtendedParser includes ssh-mldsa44-ed25519, whose certificates x/crypto
 // refuses with opaque extension data.
-func isMLDSAKeyType(keyType string) bool {
-	return keyType == KeyAlgoMLDSA44Ed25519 || isHybridKeyType(keyType)
+func needsExtendedParser(keyType string) bool {
+	_, extra := extraKeyFormats[keyType]
+	return keyType == KeyAlgoMLDSA44Ed25519 || extra
 }
 
 func isMLDSACertificateType(certType string) bool {
-	keyType, ok := strings.CutSuffix(certType, hybridCertSuffix)
-	return ok && isMLDSAKeyType(keyType)
+	return certType == ssh.CertAlgoMLDSA44Ed25519 || certType == certAlgoMLDSA87P384
 }
 
 func parseCertificateCA(blob []byte) (ssh.PublicKey, error) {
@@ -211,9 +215,9 @@ func parseCertificateOptions(rest []byte, allowOpaque bool) (map[string]string, 
 	return options, nil
 }
 
-// marshalMLDSACertificate encodes a certificate with an ML-DSA subject, which
-// ssh.Certificate.Marshal cannot name. It encodes the rest with a stand-in key.
-func marshalMLDSACertificate(cert *ssh.Certificate) ([]byte, error) {
+// marshalExtendedCertificate encodes a certificate whose subject x/crypto
+// cannot name. It encodes the rest with a stand-in key.
+func marshalExtendedCertificate(cert *ssh.Certificate, certType string) ([]byte, error) {
 	standIn, _ := ssh.NewPublicKey(make(ed25519.PublicKey, ed25519.PublicKeySize))
 	encoded := *cert
 	encoded.Key = standIn
@@ -236,7 +240,7 @@ func marshalMLDSACertificate(cert *ssh.Certificate) ([]byte, error) {
 	blob := ssh.Marshal(struct {
 		Algorithm string
 		Nonce     []byte
-	}{cert.Key.Type() + hybridCertSuffix, prefix.Nonce})
+	}{certType, prefix.Nonce})
 	blob = append(blob, subject.Fields...)
 	return append(blob, prefix.Rest...), nil
 }

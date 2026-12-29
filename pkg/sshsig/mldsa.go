@@ -7,7 +7,6 @@ package sshsig
 import (
 	"crypto/sha512"
 	"errors"
-	"strings"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -20,24 +19,8 @@ const KeyAlgoMLDSA44Ed25519 = ssh.KeyAlgoMLDSA44Ed25519
 // The composite prefix of draft-ietf-lamps-pq-composite-sigs-18.
 const compositePrefix = "CompositeAlgorithmSignatures2025"
 
-// hybridKeyParsers parses the hybrid key types x/crypto does not know.
-var hybridKeyParsers = map[string]func([]byte) (ssh.PublicKey, error){
-	KeyAlgoMLDSA87P384: parseMLDSA87P384Key,
-}
-
 // OpenSSH names hybrid certificates without the usual -cert-v01@openssh.com.
-const hybridCertSuffix = "-cert"
-
-func isHybridKeyType(keyType string) bool {
-	_, ok := hybridKeyParsers[keyType]
-	return ok
-}
-
-// hybridCertKeyType returns the key type of a hybrid certificate type.
-func hybridCertKeyType(certType string) (string, bool) {
-	keyType, ok := strings.CutSuffix(certType, hybridCertSuffix)
-	return keyType, ok && isHybridKeyType(keyType)
-}
+const certAlgoMLDSA87P384 = KeyAlgoMLDSA87P384 + "-cert"
 
 // compositeMessage is the message representative M' that both halves of a
 // composite signature sign. OpenSSH passes no context.
@@ -108,11 +91,11 @@ func parseAnyPublicKeyBlob(in []byte) (ssh.PublicKey, error) {
 		if name.Name == ssh.InsecureKeyAlgoDSA {
 			return parseDSAKey(in)
 		}
-		if parse, ok := hybridKeyParsers[name.Name]; ok {
-			return parse(in)
+		if format, ok := extraKeyFormats[name.Name]; ok {
+			return format.parse(in)
 		}
-		if isMLDSACertificateType(name.Name) {
-			cert, err := parseCertificateWithMLDSA(in)
+		if isMLDSACertificateType(name.Name) || name.Name == CertAlgoSKECDSA384v01 {
+			cert, err := parseExtendedCertificate(in)
 			if err != nil {
 				return nil, err
 			}
@@ -121,9 +104,8 @@ func parseAnyPublicKeyBlob(in []byte) (ssh.PublicKey, error) {
 	}
 	pk, err := ssh.ParsePublicKey(in)
 	if err != nil && isCertificateType(name.Name) {
-		// The standard parser cannot parse an ML-DSA or DSA CA key inside a
-		// certificate.
-		cert, certErr := parseCertificateWithMLDSA(in)
+		// Even a familiar subject may have a CA that x/crypto cannot read.
+		cert, certErr := parseExtendedCertificate(in)
 		if certErr == nil {
 			return cert, nil
 		}
@@ -155,13 +137,13 @@ func verifiablePublicKey(pk ssh.PublicKey) (ssh.PublicKey, error) {
 		if err != nil {
 			return nil, err
 		}
-		if key, ok := encoded.(*encodedMLDSACertificate); ok {
+		if key, ok := encoded.(*encodedCertificate); ok {
 			return parseKeyBlob(key.blob)
 		}
 		return pk, nil
 	}
 	switch pk.(type) {
-	case *mldsa87P384Key:
+	case *mldsa87P384Key, *skECDSA384Key:
 		return pk, nil
 	}
 	blob, err := labelledKeyBlob(pk)
@@ -172,7 +154,7 @@ func verifiablePublicKey(pk ssh.PublicKey) (ssh.PublicKey, error) {
 	if _, ok := pk.(*agent.Key); ok && isCertificateType(keyType) {
 		return parseKeyBlob(blob)
 	}
-	if isHybridKeyType(keyType) || keyType == KeyAlgoMLDSA44Ed25519 {
+	if _, extra := extraKeyFormats[keyType]; extra || keyType == KeyAlgoMLDSA44Ed25519 {
 		// A wrapper may not verify, or may hold a malformed key.
 		return parsePublicKeyBlob(blob)
 	}

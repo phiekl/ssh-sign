@@ -544,3 +544,64 @@ func TestMatchingRejectsAnIncompleteCertificate(t *testing.T) {
 		})
 	}
 }
+
+// OpenSSH 10.7 accepts this software certificate with an Ed25519 subject
+// and a P-256 security key CA. The WebAuthn signature requires the extended
+// certificate parser even though x/crypto recognizes both keys.
+const goldenWebAuthnCA = "ssh-ed25519-cert-v01@openssh.com " +
+	"AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAF3RoaXMgaXMgYSB0ZX" +
+	"N0aW5nIG5vbmNlAAAAIBq7rBDZ3kchHvtVvVURwnh7qt1xfOT/g8WRB5F/wDJ8AAAAAAAA" +
+	"AAEAAAABAAAABHRlc3QAAAAJAAAABWFsaWNlAAAAAAAAAAD//////////wAAAAAAAAAAAA" +
+	"AAAAAAAIYAAAAic2stZWNkc2Etc2hhMi1uaXN0cDI1NkBvcGVuc3NoLmNvbQAAAAhuaXN0" +
+	"cDI1NgAAAEEEAFH0NKmQqoml9cMWg4C7d6lcyaSBNYSvRZaJna/mYnsHOlV/FVypQyz5Dc" +
+	"htT5AE9Hp8nmS5+l76JsZqnUeYoAAAAAtleGFtcGxlLm9yZwAAAogAAAArd2ViYXV0aG4t" +
+	"c2stZWNkc2Etc2hhMi1uaXN0cDI1NkBvcGVuc3NoLmNvbQAAAEoAAAAhAKAazD3e12FMSm" +
+	"JP6lXVXSpxZKKeFXOOaPOmP4dE8VC1AAAAIQDWqwDm4A8E9oR/eOPRaQ6/EE+qT4xI6vEQ" +
+	"jCmmv3Oi1gUAAAAJAAAAE2h0dHBzOi8vZXhhbXBsZS5vcmcAAAHneyJ0eXBlIjoid2ViYX" +
+	"V0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiQUFBQUlITnphQzFsWkRJMU5URTVMV05sY25RdGRq" +
+	"QXhRRzl3Wlc1emMyZ3VZMjl0QUFBQUYzUm9hWE1nYVhNZ1lTQjBaWE4wYVc1bklHNXZibU" +
+	"5sQUFBQUlCcTdyQkRaM2tjaEh2dFZ2VlVSd25oN3F0MXhmT1RfZzhXUkI1Rl93REo4QUFB" +
+	"QUFBQUFBQUVBQUFBQkFBQUFCSFJsYzNRQUFBQUpBQUFBQldGc2FXTmxBQUFBQUFBQUFBRF" +
+	"9fX19fX19fX193QUFBQUFBQUFBQUFBQUFBQUFBQUlZQUFBQWljMnN0WldOa2MyRXRjMmho" +
+	"TWkxdWFYTjBjREkxTmtCdmNHVnVjM05vTG1OdmJRQUFBQWh1YVhOMGNESTFOZ0FBQUVFRU" +
+	"FGSDBOS21RcW9tbDljTVdnNEM3ZDZsY3lhU0JOWVN2UlphSm5hX21ZbnNIT2xWX0ZWeXBR" +
+	"eXo1RGNodFQ1QUU5SHA4bm1TNS1sNzZKc1pxblVlWW9BQUFBQXRsZUdGdGNHeGxMbTl5Wn" +
+	"ciLCJvcmlnaW4iOiJodHRwczovL2V4YW1wbGUub3JnIiwiY3Jvc3NPcmlnaW4iOmZhbHNl" +
+	"fQAAAAA="
+
+func TestWebAuthnCA(t *testing.T) {
+	pk, err := sshsig.ParsePublicKeyLine(goldenWebAuthnCA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := sshsig.CertificateDetails(pk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cert == nil || cert.Signature.Format != "webauthn-"+ssh.KeyAlgoSKECDSA256 {
+		t.Fatal("expected a certificate with a WebAuthn signature")
+	}
+	ca := "* cert-authority " + keyLine(cert.SignatureKey)
+	// OpenSSH permits only the plain WebAuthn signature name for a CA.
+	for _, tt := range []struct {
+		format   string
+		wantLine int
+	}{
+		{"webauthn-" + ssh.KeyAlgoSKECDSA256, 1},
+		{"webauthn-" + ssh.CertAlgoSKECDSA256v01, 2},
+	} {
+		t.Run(tt.format, func(t *testing.T) {
+			cert.Signature.Format = tt.format
+			if err := sshsig.CertificateSignatureValid(cert); err != nil {
+				t.Fatal(err)
+			}
+			f := parseLines(t, ca, "alice "+keyLine(cert))
+			got, _, err := f.MatchSignature(
+				testSignature(cert, "file"), "alice", at(t, "2026-06-01"), NamespaceChecked,
+			)
+			if err != nil || got == nil || got.Line != tt.wantLine {
+				t.Errorf("MatchSignature() = %v, %v, want line %d", got, err, tt.wantLine)
+			}
+		})
+	}
+}

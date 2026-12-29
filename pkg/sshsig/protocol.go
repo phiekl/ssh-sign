@@ -250,8 +250,8 @@ func validateStructure(sig *Signature) error {
 		)
 	}
 	// Unmarshal collects whatever follows the signature in Rest. Only a
-	// security key puts anything there, its flags and counter, which its
-	// signature covers. For every other algorithm those bytes are unsigned
+	// security key puts anything there. It includes flags, a counter and,
+	// for WebAuthn, extra fields. For other algorithms those bytes are unsigned
 	// padding that ssh-keygen refuses, which would otherwise make a verified
 	// signature file malleable.
 	switch fields, err := sig.SecurityKeyFields(); {
@@ -278,7 +278,7 @@ func validateStructure(sig *Signature) error {
 	return validateSignatureFormat(sig.PublicKey, sig.Signature.Format)
 }
 
-// SecurityKeyFields is what a FIDO authenticator adds after the signature.
+// SecurityKeyFields holds the fields common to native and WebAuthn signatures.
 type SecurityKeyFields struct {
 	// Flags are the authenticator flags, bit 0 being user presence and bit 2
 	// user verification. A key enrolled with no-touch-required clears bit 0,
@@ -301,20 +301,21 @@ func (s *Signature) SecurityKeyFields() (*SecurityKeyFields, error) {
 	if err := checkPublicKey(s.PublicKey); err != nil {
 		return nil, err
 	}
-	if !isSecurityKey(publicKeyType(s.PublicKey)) {
+	keyType := publicKeyType(s.PublicKey)
+	if !isSecurityKey(keyType) {
 		return nil, nil
 	}
-	var fields SecurityKeyFields
-	if err := ssh.Unmarshal(s.Signature.Rest, &fields); err != nil {
+	fields, _, err := parseSecurityKeyFields(keyType, s.Signature)
+	if err != nil {
 		return nil, fmt.Errorf("invalid security key fields: %w", boundedError(err))
 	}
-	return &fields, nil
+	return fields, nil
 }
 
 // isSecurityKey reports whether the key type is a FIDO authenticator key,
 // whose signatures carry flags and a counter after the signature itself.
 func isSecurityKey(keyType string) bool {
-	return keyType == ssh.KeyAlgoSKED25519 || keyType == ssh.KeyAlgoSKECDSA256
+	return keyType == ssh.KeyAlgoSKED25519 || keyType == ssh.KeyAlgoSKECDSA256 || keyType == KeyAlgoSKECDSA384
 }
 
 // validateSignatureFormat checks that the public key could have produced a
@@ -325,6 +326,8 @@ func validateSignatureFormat(pk ssh.PublicKey, format string) error {
 	// An RSA key selects its hash through the signature format.
 	if expected[0] == ssh.KeyAlgoRSA {
 		expected = append(expected, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512)
+	} else {
+		expected = append(expected, webAuthnFormats[expected[0]]...)
 	}
 	quoted := make([]string, 0, len(expected))
 	for _, e := range expected {

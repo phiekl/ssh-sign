@@ -227,8 +227,13 @@ func (e *Entry) matchesCA(cert *ssh.Certificate) bool {
 // checkCAConstraints applies only when an entry trusts the issuing CA.
 // Principal lookup has no verified signature flags to check.
 func checkCAConstraints(pk ssh.PublicKey, cert *ssh.Certificate, fields *sshsig.SecurityKeyFields) error {
-	if cert.Signature != nil && cert.Signature.Format == ssh.KeyAlgoRSA {
-		return fmt.Errorf("certificate signed with disallowed algorithm %q", ssh.KeyAlgoRSA)
+	// OpenSSH excludes SHA-1 RSA and the certificate forms of the WebAuthn
+	// signature names from its list of allowed CA algorithms.
+	if cert.Signature != nil {
+		format := cert.Signature.Format
+		if format == ssh.KeyAlgoRSA || strings.HasSuffix(format, "-cert-v01@openssh.com") {
+			return fmt.Errorf("certificate signed with disallowed algorithm %q", format)
+		}
 	}
 	required, err := sshsig.CertificateVerifyRequired(pk)
 	if err != nil {
