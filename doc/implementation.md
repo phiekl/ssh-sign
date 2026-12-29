@@ -70,6 +70,18 @@ agent's signer. Its own `Verify` fails for `ssh-mldsa87-p384`, which `x/crypto`
 does not know. The packages verify with the parsed key instead, as
 `TestMLDSAAgentKeysVerify` checks.
 
+`revokedkeys.List.Revoked` returns an error when it reaches one of these broken
+or mislabelled keys in a list from a Go caller. It does the same for a DSA key
+and for a certificate whose CA signature does not verify. Parsing a list refuses
+the same entries. The error names the entry, as ignoring it could miss a revoked
+key. `TestRevokedFailsOnAnInvalidEntry` checks this.
+
+An entry for an RSA key under 1024 bits, or for its certificate, gives no error.
+It matches that key, as an entry in a KRL does. Only parsing a text list skips
+it, as `ssh-keygen` does. Matching avoids reporting a key as not revoked when
+the caller listed it. `TestRevokedMatchesSmallRSAKeys` checks this, and that
+such an entry does not make other lookups fail.
+
 ## Differences from ssh-keygen
 
 Allowed signers files are parsed more strictly, as listed in

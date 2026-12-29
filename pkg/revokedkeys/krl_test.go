@@ -6,14 +6,20 @@ package revokedkeys
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rsa"
 	"encoding/base64"
 	"math"
 	"math/big"
+	"os"
 	"runtime"
 	"strings"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
+	"pxy.se/go/ssh-sign/internal/sshtest"
 	"pxy.se/go/ssh-sign/pkg/sshsig"
 )
 
@@ -229,6 +235,163 @@ func TestRevokedFailsOnACertificateWithoutAPlainKey(t *testing.T) {
 			var l List
 			if _, _, err := l.Revoked(tt.pk); err == nil || err.Error() != tt.wantErr {
 				t.Errorf("Revoked() error = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func agentKey(pk ssh.PublicKey) *agent.Key {
+	return &agent.Key{Format: pk.Type(), Blob: pk.Marshal()}
+}
+
+// A list a Go caller built can hold entries that parsing would refuse. Ignoring
+// one could miss a revoked key.
+func TestRevokedFailsOnAnInvalidEntry(t *testing.T) {
+	ca := newSigner(t)
+	pk := newSigner(t).PublicKey()
+	nested := issue(t, ca, pk)
+	nested.Key = issue(t, ca, pk)
+	nulKeyID := issue(t, ca, pk)
+	nulKeyID.KeyId = "cert\x00x"
+	noCA, noSignature, certCA := issue(t, ca, pk), issue(t, ca, pk), issue(t, ca, pk)
+	noCA.SignatureKey = nil
+	noSignature.Signature = nil
+	certCA.SignatureKey = issue(t, ca, pk)
+	nestedAgentKey := issue(t, ca, pk)
+	nestedAgentKey.Key = agentKey(issue(t, ca, pk))
+	modified, fromDSA := issue(t, ca, pk), issue(t, newDSASigner(t), pk)
+	modified.Serial++
+	noPoint, err := ssh.NewPublicKey(&ecdsa.PublicKey{Curve: elliptic.P256()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tt := range map[string]struct {
+		entry   ssh.PublicKey
+		wantErr string
+	}{
+		"nil key":                   {nil, "a public key is required"},
+		"nil certificate":           {(*ssh.Certificate)(nil), "certificate has no key"},
+		"nil agent key":             {(*agent.Key)(nil), "a public key is required"},
+		"ECDSA key without a point": {noPoint, "invalid ECDSA key"},
+		"certificate as key":        {nested, "certificate key is a certificate"},
+		"NUL byte in the key ID":    {nulKeyID, "certificate key ID contains a NUL byte"},
+		"no CA key":                 {noCA, "certificate signature is missing"},
+		"no signature":              {noSignature, "certificate signature is missing"},
+		"certificate as CA key":     {certCA, "certificate signature key is a certificate"},
+		"certificate labelled as a plain key": {
+			&agent.Key{Format: pk.Type(), Blob: issue(t, ca, pk).Marshal()},
+			`key type "ssh-ed25519" does not match its encoding "ssh-ed25519-cert-v01@openssh.com"`,
+		},
+		"custom certificate labelled as a plain key": {
+			sshtest.CustomKey{PublicKey: issue(t, ca, pk), KeyType: pk.Type()},
+			`key type "ssh-ed25519" does not match its encoding "ssh-ed25519-cert-v01@openssh.com"`,
+		},
+		"agent certificate as key": {
+			nestedAgentKey, `unsupported certificate key type "ssh-ed25519-cert-v01@openssh.com"`,
+		},
+		"DSA key":    {newDSASigner(t).PublicKey(), "ssh: unknown key algorithm: ssh-dss"},
+		"DSA CA key": {fromDSA, `unsupported certificate signature algorithm "ssh-dss"`},
+		"modified certificate": {
+			modified, "certificate signature is invalid: ssh: signature did not verify",
+		},
+		"modified agent certificate": {
+			agentKey(modified), "certificate signature is invalid: ssh: signature did not verify",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			invalid := Key{Source: "revoked", Line: 2, PublicKey: tt.entry}
+			beforeKRL := &List{Keys: []Key{invalid}}
+			beforeKRL.Append(parse(t, string(krlDocument())))
+			want := `file="revoked" line=2: invalid revoked key: ` + tt.wantErr
+			for _, l := range []*List{{Keys: []Key{invalid}}, beforeKRL} {
+				if key, _, err := l.Revoked(pk); key != nil || err == nil || err.Error() != want {
+					t.Errorf("Revoked() = %v, %v, want error %q", key, err, want)
+				}
+			}
+			l := List{Keys: []Key{{Source: "revoked", Line: 1, PublicKey: pk}, invalid}}
+			if key, _, err := l.Revoked(pk); key == nil || err != nil {
+				t.Errorf("Revoked(earlier entry) = %v, %v, want a match", key, err)
+			}
+		})
+	}
+}
+
+func TestRevokedReadsEntriesFromGoCallers(t *testing.T) {
+	pk := newSigner(t).PublicKey()
+	cert := issue(t, newSigner(t), pk)
+	for name, entry := range map[string]ssh.PublicKey{
+		"certificate":       cert,
+		"agent key":         agentKey(pk),
+		"agent certificate": agentKey(cert),
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := List{Keys: []Key{{PublicKey: entry}}}
+			if key, _, err := l.Revoked(pk); key == nil || err != nil {
+				t.Errorf("Revoked(listed key) = %v, %v, want a match", key, err)
+			}
+			if key, _, err := l.Revoked(newSigner(t).PublicKey()); key != nil || err != nil {
+				t.Errorf("Revoked(unlisted key) = %v, %v, want no match", key, err)
+			}
+		})
+	}
+}
+
+// ssh.Certificate.SignCert keeps the CA key an agent lists, and x/crypto's own
+// agent.Key cannot verify with this type.
+func TestRevokedReadsACertificateFromAnMLDSA87AgentCA(t *testing.T) {
+	line, err := os.ReadFile("../sshsig/testdata/mldsa87-p384-cert.pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk, err := sshsig.ParsePublicKeyLine(string(line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := sshsig.CertificateDetails(pk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert.SignatureKey = agentKey(cert.SignatureKey)
+	l := List{Keys: []Key{{PublicKey: cert}}}
+	if key, _, err := l.Revoked(pk); key == nil || err != nil {
+		t.Errorf("Revoked(listed key) = %v, %v, want a match", key, err)
+	}
+	if key, _, err := l.Revoked(newSigner(t).PublicKey()); key != nil || err != nil {
+		t.Errorf("Revoked(unlisted key) = %v, %v, want no match", key, err)
+	}
+}
+
+// Text lists skip an entry for a key that is too small, while KRLs keep it. One in
+// a list from a Go caller matches that key, and other lookups do not fail.
+func TestRevokedMatchesSmallRSAKeys(t *testing.T) {
+	small, err := ssh.NewPublicKey(&rsa.PublicKey{E: 65537, N: new(big.Int).SetBit(big.NewInt(1), 767, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := issue(t, newSigner(t), small)
+	pk := newSigner(t).PublicKey()
+	lists := map[string]*List{
+		"KRL": parse(t, string(krlDocument(krlRecord(krlExplicitKeys,
+			ssh.Marshal(struct{ Key []byte }{small.Marshal()}))))),
+	}
+	for name, entry := range map[string]ssh.PublicKey{
+		"key": small, "certificate": cert, "agent certificate": agentKey(cert),
+	} {
+		lists[name] = &List{Keys: []Key{{Line: 1, PublicKey: entry}}}
+	}
+	for name, l := range lists {
+		t.Run(name, func(t *testing.T) {
+			l.Append(&List{Keys: []Key{{Line: 2, PublicKey: pk}}})
+			for _, revoked := range []ssh.PublicKey{small, cert} {
+				if key, _, err := l.Revoked(revoked); err != nil || key == nil || key.Line == 2 {
+					t.Errorf("Revoked(small %s) = %v, %v, want the first entry", revoked.Type(), key, err)
+				}
+			}
+			if key, _, err := l.Revoked(pk); err != nil || key == nil || key.Line != 2 {
+				t.Errorf("Revoked(second key) = %v, %v, want line 2", key, err)
+			}
+			if key, _, err := l.Revoked(newSigner(t).PublicKey()); key != nil || err != nil {
+				t.Errorf("Revoked(unlisted key) = %v, %v, want no match", key, err)
 			}
 		})
 	}

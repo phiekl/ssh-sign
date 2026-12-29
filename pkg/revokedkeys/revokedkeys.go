@@ -170,7 +170,9 @@ func (l *List) KRLs() int {
 
 // Revoked returns the first entry that revokes pk, or nil. Plain keys match
 // their certificates. ca reports that the entry revoked the CA key itself.
-// It returns an error if pk is a certificate that does not parse.
+// It returns an error if pk is a certificate that does not parse, or if it
+// reaches an invalid entry in Keys. Each call checks the CA signature of a
+// certificate in Keys, unless it is a [sshsig.Certificate], as in a parsed list.
 func (l *List) Revoked(pk ssh.PublicKey) (key *Key, ca bool, err error) {
 	cert, err := sshsig.CertificateDetails(pk)
 	if err != nil {
@@ -194,8 +196,8 @@ func (l *List) Revoked(pk ssh.PublicKey) (key *Key, ca bool, err error) {
 	offset := 0
 	for _, binary := range l.krls {
 		end := max(offset, min(binary.keyIndex, len(l.Keys)))
-		if k, ca := revokedText(l.Keys[offset:end], signer, authority); k != nil {
-			return k, ca, nil
+		if k, ca, err := revokedText(l.Keys[offset:end], signer, authority); k != nil || err != nil {
+			return k, ca, err
 		}
 		switch {
 		case binary.list.revokedKey(signer):
@@ -207,28 +209,37 @@ func (l *List) Revoked(pk ssh.PublicKey) (key *Key, ca bool, err error) {
 		}
 		offset = end
 	}
-	key, ca = revokedText(l.Keys[offset:], signer, authority)
-	return key, ca, nil
+	return revokedText(l.Keys[offset:], signer, authority)
 }
 
-func revokedText(keys []Key, signer, authority []byte) (*Key, bool) {
+func revokedText(keys []Key, signer, authority []byte) (key *Key, ca bool, err error) {
 	for i := range keys {
 		k := &keys[i]
-		revoked := plain(k.PublicKey)
+		revoked, err := plainBlob(k.PublicKey)
+		if err != nil {
+			return nil, false, fmt.Errorf("%s: invalid revoked key: %w", k.Location(), err)
+		}
 		if bytes.Equal(revoked, signer) {
-			return k, false
+			return k, false, nil
 		}
 		if authority != nil && bytes.Equal(revoked, authority) {
-			return k, true
+			return k, true, nil
 		}
 	}
-	return nil, false
+	return nil, false, nil
 }
 
-// plain returns the wire form of pk, or of the key a certificate certifies.
-func plain(pk ssh.PublicKey) []byte {
-	if blob, err := sshsig.PlainPublicKeyBlob(pk); err == nil {
-		return blob
+// plainBlob returns the wire form of a listed key, or of the key a listed
+// certificate certifies. A Go caller can list keys that parseLine refuses.
+func plainBlob(pk ssh.PublicKey) ([]byte, error) {
+	if err := sshsig.CheckKeyType(pk); err != nil {
+		return nil, err
 	}
-	return pk.Marshal()
+	// Only text lists skip an entry for a key that is too small. One from a Go
+	// caller matches that key, as one in a KRL does.
+	err := sshsig.CertificateSignatureValid(pk)
+	if err != nil && !errors.As(err, new(*sshsig.KeySizeError)) {
+		return nil, err
+	}
+	return sshsig.PlainPublicKeyBlob(pk)
 }
