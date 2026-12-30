@@ -61,6 +61,9 @@ jobs:
       - name: Build OpenSSH and its test authenticator
         working-directory: build/openssh
         run: |
+          # The release commit includes configure, which refuses to run if
+          # the checkout happened to write configure.ac or m4/*.m4 after it.
+          touch configure
           ./configure
           make -j"$(nproc)" ssh-keygen ssh-agent ssh-add ssh-sk-helper
           # sk-dummy.so links with libopenbsd-compat.a, but OpenSSH's Makefile
